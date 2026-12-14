@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One dynamic organizer case (no frozen field names)",
+  "type": "object",
+  "properties": {
+    "case_id": {"type": ["string", "integer"]},
+    "caseId": {"type": ["string", "integer"]},
+    "id": {"type": ["string", "integer"]},
+    "output_contract": {
+      "description": "Root keys and their exemplar values or JSON-Schema-like type descriptors are mirrored dynamically.",
+      "type": ["object", "array"]
+    },
+    "outputContract": {"type": ["object", "array"]}
+  },
+  "additionalProperties": true
+}

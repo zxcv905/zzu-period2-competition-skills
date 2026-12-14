@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent-authored source-constrained presentation specification",
+  "type": "object",
+  "required": ["domain", "sources", "slides"],
+  "properties": {
+    "domain": {"enum": ["q6", "q7", "q8", "q9"]},
+    "synthetic": {"type": "boolean", "description": "Must be true only for explicitly synthetic local examples, never official cases."},
+    "mode": {"enum": ["scratch", "template", "edit", "adapt"]},
+    "template_path": {"type": "string"},
+    "starting_deck": {"type": "string"},
+    "sources": {"type": "array", "minItems": 1, "items": {"type": ["string", "object"]}},
+    "constraints": {
+      "type": "object",
+      "properties": {
+        "audience": {"type": "string"},
+        "talk_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "slide_count": {"type": "integer", "minimum": 1},
+        "slide_count_scope": {"enum": ["total", "main"]},
+        "min_font_pt": {"type": "number", "exclusiveMinimum": 0},
+        "timing_tolerance_seconds": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "slides": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/slide"}},
+    "qa": {"type": "array", "items": {"$ref": "#/$defs/qa"}}
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "evidence": {
+      "type": "object",
+      "required": ["source", "quote"],
+      "properties": {
+        "source": {"type": "string"}, "quote": {"type": "string", "minLength": 1},
+        "page": {"type": "integer", "minimum": 1}, "section": {"type": "string"},
+        "figure": {"type": "string"}, "table": {"type": "string"}, "row": {}, "field": {}
+      },
+      "additionalProperties": true
+    },
+    "slide": {
+      "type": "object",
+      "required": ["role", "claim", "notes", "transition", "slots", "evidence"],
+      "properties": {
+        "page": {"type": "integer", "minimum": 1}, "target_slide": {"type": "integer", "minimum": 1},
+        "source_slide": {"type": "integer", "minimum": 1}, "role": {"type": "string"},
+        "claim": {"type": "string"}, "notes": {"type": "string"}, "transition": {"type": "string"},
+        "duration_seconds": {"type": "number", "minimum": 0}, "evidence_strength": {"type": "string"},
+        "slots": {
+          "type": "object", "required": ["title", "body"],
+          "properties": {"title": {"type": "string"}, "body": {"type": ["string", "array"]}, "images": {"type": "array", "items": {"type": "object"}}},
+          "additionalProperties": true
+        },
+        "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}}
+      },
+      "additionalProperties": true
+    },
+    "qa": {
+      "type": "object",
+      "required": ["question", "answer_points", "supporting_slide", "backup_slide", "evidence"],
+      "properties": {
+        "question": {"type": "string"}, "answer_points": {"type": ["string", "array"]},
+        "supporting_slide": {"type": "integer"}, "backup_slide": {"type": "integer"},
+        "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}}
+      },
+      "additionalProperties": true
+    }
+  }
+}

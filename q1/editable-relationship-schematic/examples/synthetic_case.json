@@ -1,0 +1,17 @@
+{
+  "case_id": "SYNTHETIC-Q1-001",
+  "output_contract": {
+    "case_id": "",
+    "parse": {},
+    "case_status": "",
+    "artifact": {"editable_source": "", "exports": [], "preview": ""},
+    "sources": [],
+    "evidence": [],
+    "verification": [],
+    "change_log": [],
+    "missing_information": [],
+    "uncertainty": []
+  },
+  "materials": ["synthetic_source.md"],
+  "synthetic": true
+}

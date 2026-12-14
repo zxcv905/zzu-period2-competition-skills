@@ -1,0 +1,9 @@
+{
+  "domain": "q3",
+  "workorder": "biological_mechanism_pathway",
+  "challenge_id": "challenge-83d4f050",
+  "source_revision": "ARMI:2611.000060v2",
+  "artifact_base": "figure",
+  "default_dpi": 200,
+  "entity_types": ["gene", "protein", "complex", "cell", "cell_type", "compartment", "receptor", "ligand", "small_molecule", "rna", "other"]
+}

@@ -1,0 +1,43 @@
+{
+  "schema_version": "source-constrained-graph/1.0",
+  "domain": "q3",
+  "canvas": {"width": 1200, "height": 950, "background": "#ffffff", "dpi": 200},
+  "title": {"id": "title", "text": "合成生物机制图（非正式案例）", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "合成生物机制图（非正式案例）"}},
+  "sources": [{"id": "synthetic", "path": "synthetic_source.md", "sha256": "70acec4cf8348e137ad9591ebe59b31964574837a981aa57c93dbb34ddbd6640"}],
+  "regions": [
+    {"id": "extracellular", "label": "胞外", "x": 40, "y": 90, "width": 1120, "height": 140, "fill": "#f2f7fc", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "胞外"}},
+    {"id": "membrane", "label": "细胞膜", "x": 40, "y": 240, "width": 1120, "height": 100, "fill": "#fff4df", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "细胞膜"}},
+    {"id": "cytoplasm", "label": "细胞质", "x": 40, "y": 350, "width": 1120, "height": 180, "fill": "#f2f9f1", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "细胞质"}},
+    {"id": "nucleus", "label": "细胞核", "x": 70, "y": 580, "width": 740, "height": 210, "fill": "#f8f1fa", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "细胞核"}}
+  ],
+  "nodes": [
+    {"id": "ligand", "label": "配体", "category": "ligand", "entity_type": "ligand", "shape": "ellipse", "x": 180, "y": 140, "width": 180, "height": 60, "parent": "extracellular", "fill": "#deebf7", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "配体结合受体。"}},
+    {"id": "receptor", "label": "受体", "category": "receptor", "entity_type": "receptor", "shape": "rounded", "x": 480, "y": 260, "width": 190, "height": 60, "parent": "membrane", "fill": "#fdd49e", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "配体结合受体。"}},
+    {"id": "kinase", "label": "激酶", "category": "protein", "entity_type": "protein", "shape": "ellipse", "x": 180, "y": 400, "width": 190, "height": 70, "parent": "cytoplasm", "fill": "#d9f0d3", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "受体激活激酶。"}},
+    {"id": "tf_cytoplasm", "label": "转录因子（胞质）", "category": "protein", "entity_type": "protein", "shape": "ellipse", "x": 500, "y": 400, "width": 200, "height": 70, "parent": "cytoplasm", "fill": "#d9f0d3", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "激酶修饰转录因子（胞质）。"}},
+    {"id": "tf_nucleus", "label": "转录因子（核内）", "category": "protein", "entity_type": "protein", "shape": "ellipse", "x": 200, "y": 650, "width": 200, "height": 70, "parent": "nucleus", "fill": "#d9f0d3", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "转录因子（胞质）跨区室转运形成转录因子（核内）。"}},
+    {"id": "target_gene", "label": "目标基因", "category": "gene", "entity_type": "gene", "shape": "diamond", "x": 540, "y": 640, "width": 200, "height": 90, "parent": "nucleus", "fill": "#e7d4ee", "italic": true, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "转录因子（核内）激活目标基因。"}}
+  ],
+  "edges": [
+    {"id": "ligand_bind_receptor", "src": "ligand", "dst": "receptor", "kind": "bind", "direction": "undirected", "route": "orthogonal", "orientation": "vertical", "cross_region": true, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "配体结合受体。"}},
+    {"id": "receptor_activates_kinase", "src": "receptor", "dst": "kinase", "kind": "activation", "direction": "directed", "route": "orthogonal", "orientation": "vertical", "cross_region": true, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "受体激活激酶。"}},
+    {"id": "kinase_modifies_tf", "src": "kinase", "dst": "tf_cytoplasm", "kind": "modify", "direction": "directed", "route": "straight", "cross_region": false, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "激酶修饰转录因子（胞质）。"}},
+    {"id": "tf_transport", "src": "tf_cytoplasm", "dst": "tf_nucleus", "kind": "transport", "direction": "directed", "route": "orthogonal", "orientation": "vertical", "cross_region": true, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "转录因子（胞质）跨区室转运形成转录因子（核内）。"}},
+    {"id": "tf_activates_gene", "src": "tf_nucleus", "dst": "target_gene", "kind": "activation", "direction": "directed", "route": "straight", "cross_region": false, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "转录因子（核内）激活目标基因。"}}
+  ],
+  "annotations": [],
+  "legend": {
+    "id": "legend", "title": "图例", "x": 850, "y": 580, "width": 320,
+    "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "图例"},
+    "items": [
+      {"id": "legend_ligand", "element_type": "node", "category": "ligand", "label": "配体", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "配体"}},
+      {"id": "legend_receptor", "element_type": "node", "category": "receptor", "label": "受体", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "受体"}},
+      {"id": "legend_protein", "element_type": "node", "category": "protein", "label": "蛋白", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "蛋白"}},
+      {"id": "legend_gene", "element_type": "node", "category": "gene", "label": "基因", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "基因"}},
+      {"id": "legend_bind", "element_type": "edge", "category": "bind", "label": "结合", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "结合"}},
+      {"id": "legend_activation", "element_type": "edge", "category": "activation", "label": "激活", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "激活"}},
+      {"id": "legend_modify", "element_type": "edge", "category": "modify", "label": "修饰", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "修饰"}},
+      {"id": "legend_transport", "element_type": "edge", "category": "transport", "label": "跨区室转运", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "跨区室转运"}}
+    ]
+  }
+}

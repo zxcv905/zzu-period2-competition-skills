@@ -1,0 +1,15 @@
+{
+  "case_id": "SYNTHETIC-EXAMPLE-NOT-OFFICIAL-q8",
+  "output_contract": {
+    "case_id": "",
+    "parse": {},
+    "case_status": "",
+    "artifact": {},
+    "sources": [],
+    "evidence": [],
+    "verification": [],
+    "change_log": [],
+    "missing_information": [],
+    "uncertainty": []
+  }
+}

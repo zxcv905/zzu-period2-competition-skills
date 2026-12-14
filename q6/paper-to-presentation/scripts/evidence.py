@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Page-level evidence lookup and non-inferential source validation."""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import subprocess
+import zipfile
+from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree as ET
+
+from caseio import resolve_input_path
+
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+NS = {"a": A_NS, "p": P_NS, "r": R_NS}
+NUMBER_RE = re.compile(r"(?<![\w.])[-+−]?\d+(?:[.,]\d+)*(?:\s*(?:%|‰|(?:[A-Za-zμΩ]+)(?:/[A-Za-z0-9]+)?))?")
+
+
+def normalize_text(text: Any) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _pptx_text(path: Path) -> tuple[str, dict[int, str]]:
+    pages: dict[int, str] = {}
+    with zipfile.ZipFile(path) as archive:
+        names = set(archive.namelist())
+        pres = ET.fromstring(archive.read("ppt/presentation.xml"))
+        rels = ET.fromstring(archive.read("ppt/_rels/presentation.xml.rels"))
+        relmap = {r.get("Id"): r.get("Target") for r in rels}
+        for number, slide_id in enumerate(pres.findall(".//p:sldId", NS), 1):
+            target = relmap.get(slide_id.get(f"{{{R_NS}}}id"), "")
+            clean = target.replace("\\", "/")
+            part = "ppt/" + clean.lstrip("/") if not clean.startswith("ppt/") else clean
+            part = str(Path(part))
+            if part not in names:
+                # Presentation targets are normally slides/slideN.xml.
+                part = "ppt/" + clean.lstrip("/")
+            if part not in names:
+                continue
+            root = ET.fromstring(archive.read(part))
+            text = "\n".join(t.text or "" for t in root.findall(".//a:t", NS))
+            pages[number] = text
+    return "\n\n".join(pages.values()), pages
+
+
+def extract_source(path: Path) -> tuple[str, dict[int, str], str]:
+    """Return all text, optional per-page text, and extraction method."""
+    suffix = path.suffix.lower()
+    if suffix in (".md", ".txt", ".csv", ".json", ".py", ".xml", ".yaml", ".yml"):
+        text = path.read_text(encoding="utf-8-sig", errors="strict")
+        return text, {}, "plain_text"
+    if suffix == ".pptx":
+        text, pages = _pptx_text(path)
+        return text, pages, "pptx_native_xml"
+    if suffix == ".pdf":
+        try:
+            proc = subprocess.run(
+                ["pdftotext", "-layout", str(path), "-"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=45,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"pdftotext unavailable or timed out: {exc}") from exc
+        if proc.returncode != 0:
+            raise ValueError("pdftotext failed: " + proc.stderr.decode("utf-8", "replace")[:300])
+        text = proc.stdout.decode("utf-8", "replace")
+        pages = {i: page for i, page in enumerate(text.split("\f"), 1) if page.strip()}
+        return text, pages, "pdftotext_layout"
+    raise ValueError(f"unsupported source text extraction for {suffix or 'extensionless file'}")
+
+
+def _flatten_evidence(items: Any) -> list[dict[str, Any]]:
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def evidence_for_slide(slide: dict[str, Any]) -> list[dict[str, Any]]:
+    result = _flatten_evidence(slide.get("evidence"))
+    slots = slide.get("slots", {})
+    if isinstance(slots, dict):
+        for image in slots.get("images", []) if isinstance(slots.get("images", []), list) else []:
+            if isinstance(image, dict):
+                result.extend(_flatten_evidence(image.get("evidence")))
+    return result
+
+
+def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path) -> tuple[
+    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, str]], list[dict[str, str]], list[str]
+]:
+    """Validate exact quotations and numeric fidelity without judging science.
+
+    Returns flattened evidence, sources, missing_information, uncertainty and
+    errors.  The agent remains responsible for scientific interpretation.
+    """
+    from caseio import source_records
+
+    records = source_records(spec, spec_path, case_path)
+    cache: dict[str, tuple[str, dict[int, str], str]] = {}
+    flattened: list[dict[str, Any]] = []
+    missing: list[dict[str, str]] = []
+    uncertainty: list[dict[str, str]] = []
+    errors: list[str] = []
+    sources: dict[str, dict[str, Any]] = {}
+    slides = spec.get("slides", spec.get("outline", []))
+    if not isinstance(slides, list):
+        slides = []
+    for slide_number, slide in enumerate(slides, 1):
+        if not isinstance(slide, dict):
+            errors.append(f"slide {slide_number}: not an object")
+            continue
+        if slide.get("action") == "preserve" and not slide.get("evidence"):
+            # An untouched starting-deck page makes no newly authored claim.
+            continue
+        evidence = evidence_for_slide(slide)
+        if not evidence:
+            errors.append(f"slide {slide_number}: evidence/quote/source required")
+            missing.append({"field": f"slides[{slide_number - 1}].evidence", "reason": "no page-level source evidence supplied"})
+            continue
+        quotes_for_page: list[str] = []
+        for evidence_number, item in enumerate(evidence, 1):
+            quote = normalize_text(item.get("quote"))
+            source_value = item.get("source", item.get("file", item.get("source_path", "")))
+            page = item.get("page", item.get("source_page"))
+            locator = {key: item[key] for key in ("section", "figure", "table", "equation", "field", "row") if item.get(key) not in (None, "")}
+            if not quote:
+                errors.append(f"slide {slide_number} evidence {evidence_number}: empty quote")
+                continue
+            if not source_value:
+                errors.append(f"slide {slide_number} evidence {evidence_number}: source file missing")
+                continue
+            record = records.get(str(source_value))
+            if record is None:
+                # Explicit evidence paths need not be duplicated in sources.
+                raw_path = resolve_input_path(str(source_value), spec_path, case_path)
+                record = {"id": str(source_value), "path": str(source_value), "resolved_path": str(raw_path)}
+            path = Path(record["resolved_path"])
+            if not path.is_file():
+                errors.append(f"slide {slide_number}: source does not exist: {path}")
+                missing.append({"field": f"slides[{slide_number - 1}].evidence.source", "reason": str(path)})
+                continue
+            key = str(path)
+            if key not in cache:
+                try:
+                    cache[key] = extract_source(path)
+                except (OSError, ValueError, zipfile.BadZipFile, ET.ParseError, UnicodeError) as exc:
+                    errors.append(f"source extraction failed for {path}: {exc}")
+                    missing.append({"field": "source_extraction", "reason": f"{path}: {exc}"})
+                    cache[key] = ("", {}, "failed")
+            all_text, page_text, method = cache[key]
+            search_space = all_text
+            if page not in (None, ""):
+                try:
+                    page_int = int(page)
+                    if page_text:
+                        search_space = page_text.get(page_int, "")
+                        if not search_space:
+                            errors.append(f"slide {slide_number}: source page {page_int} has no extracted text")
+                except (TypeError, ValueError):
+                    errors.append(f"slide {slide_number}: page must be an integer when supplied")
+            if normalize_text(quote) not in normalize_text(search_space):
+                # A page-scoped miss is not silently accepted against another page.
+                errors.append(f"slide {slide_number}: quote not found verbatim in {path.name}" + (f" page {page}" if page not in (None, "") else ""))
+            quotes_for_page.append(quote)
+            if page in (None, "") and not any(item.get(key) not in (None, "") for key in ("row", "field")):
+                errors.append(f"slide {slide_number}: evidence needs page, row, or field localization in addition to quote")
+            if page in (None, "") and not locator:
+                errors.append(f"slide {slide_number}: evidence lacks page or section/figure/table/row/field locator")
+            flat = dict(item)
+            flat.update({"slide": slide_number, "source": str(source_value), "resolved_source": str(path), "quote": quote, "extraction": method})
+            flattened.append(flat)
+            source_key = str(path)
+            source_item = sources.setdefault(source_key, {
+                "source": str(source_value), "path": str(path), "extraction": method, "slides": [], "locators": [],
+            })
+            if slide_number not in source_item["slides"]:
+                source_item["slides"].append(slide_number)
+            source_item["locators"].append({k: v for k, v in {"page": page, **locator, "quote": quote}.items() if v not in (None, "")})
+            if method == "pdftotext_layout":
+                uncertainty.append({"item": f"PDF extraction for {path.name}", "reason": "quotation presence is checked, but scanned text/equations may require visual review"})
+        # All numbers authored on a page must be present in that page's quotes.
+        # Page numbers, durations and layout coordinates are intentionally not
+        # scientific claim text and are therefore excluded.
+        slots = slide.get("slots", {}) if isinstance(slide.get("slots", {}), dict) else {}
+        authored = [slide.get("claim", ""), slots.get("title", "")]
+        body = slots.get("body", [])
+        authored.extend(body if isinstance(body, list) else [body])
+        combined_quotes = " ".join(quotes_for_page)
+        normalized_quotes = normalize_text(combined_quotes).replace("−", "-").replace(",", "")
+        for text in authored:
+            for match in NUMBER_RE.finditer(normalize_text(text)):
+                token = normalize_text(match.group(0)).replace("−", "-")
+                parsed = re.fullmatch(r"([-+]?\d[\d.]*)(?:\s*(%|‰|[A-Za-zμΩ]+(?:/[A-Za-z0-9]+)?))?", token)
+                supported = False
+                if parsed:
+                    numeric, unit = parsed.group(1).replace(",", ""), parsed.group(2)
+                    # Punctuation grouping and whitespace may vary, but a stated
+                    # unit can never be dropped in favour of an unrelated digit.
+                    pattern = r"(?<![\w.])" + re.escape(numeric)
+                    if unit:
+                        pattern += r"\s*" + re.escape(unit) + r"(?![\w/^µμΩ%‰])"
+                    else:
+                        pattern += r"(?![\w.])"
+                    supported = re.search(pattern, normalized_quotes) is not None
+                if not supported:
+                    errors.append(f"slide {slide_number}: authored number/unit {token!r} absent from page evidence quotes")
+    # Q8 answer prompts are scientific text too: apply the same exact-quote and
+    # numeric checks rather than treating a backup citation as blanket support.
+    qa_items = spec.get("qa", []) if isinstance(spec.get("qa", []), list) else []
+    for qa_index, qa_item in enumerate(qa_items, 1):
+        if not isinstance(qa_item, dict) or not qa_item.get("evidence"):
+            continue
+        answers = qa_item.get("answer_points", [])
+        sub_spec = {"sources": spec.get("sources", []), "slides": [{
+            "role": "qa", "claim": qa_item.get("question", ""),
+            "slots": {"title": "", "body": answers},
+            "evidence": qa_item.get("evidence", []),
+        }]}
+        sub_evidence, sub_sources, sub_missing, sub_uncertainty, sub_errors = validate_evidence(sub_spec, spec_path, case_path)
+        errors.extend(f"Q8 qa[{qa_index}] {message}" for message in sub_errors)
+        missing.extend({"field": f"qa[{qa_index}].{item['field']}", "reason": item["reason"]} for item in sub_missing)
+        uncertainty.extend(sub_uncertainty)
+        for item in sub_evidence:
+            item["slide"] = f"qa{qa_index}"
+            flattened.append(item)
+        for source in sub_sources:
+            existing = sources.get(source["path"])
+            if existing is None:
+                sources[source["path"]] = source
+            else:
+                existing["locators"].extend(source["locators"])
+    # Deduplicate diagnostics while retaining stable order.
+    errors = list(dict.fromkeys(errors))
+    missing = list({(x["field"], x["reason"]): x for x in missing}.values())
+    uncertainty = list({(x["item"], x["reason"]): x for x in uncertainty}.values())
+    return flattened, list(sources.values()), missing, uncertainty, errors
+
+
+def evidence_coverage_by_role(slides: list[dict[str, Any]], domain: str) -> list[str]:
+    errors: list[str] = []
+    aliases = {
+        "question": {"question", "问题", "research_question"},
+        "method": {"method", "methods", "方法"},
+        "results": {"result", "results", "结果"},
+        "limitations": {"limitation", "limitations", "局限", "限制"},
+    }
+    if domain == "q6":
+        roles = {str(s.get("role", "")).strip().casefold() for s in slides if isinstance(s, dict)}
+        for canonical, choices in aliases.items():
+            if not roles.intersection(choices):
+                errors.append(f"Q6 required narrative role missing: {canonical}")
+        for number, slide in enumerate(slides, 1):
+            if slide.get("action") == "preserve":
+                continue
+            ev = evidence_for_slide(slide)
+            if not any(any(item.get(key) not in (None, "") for key in ("section", "figure", "table")) for item in ev):
+                errors.append(f"Q6 slide {number}: evidence needs a section, figure, or table locator")
+    return errors

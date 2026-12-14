@@ -1,0 +1,9 @@
+{
+  "domain": "q4",
+  "workorder": "apparatus_and_technical_route",
+  "challenge_id": "challenge-9034312d",
+  "source_revision": "ARMI:2611.000061v2",
+  "artifact_base": "figure",
+  "default_dpi": 200,
+  "entity_types": ["part", "step", "material", "energy", "information", "stage", "milestone", "waste", "other"]
+}

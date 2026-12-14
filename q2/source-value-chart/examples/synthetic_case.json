@@ -1,0 +1,21 @@
+{
+  "case_id": "synthetic-source-chart-001",
+  "source_files": ["synthetic_data.csv"],
+  "output_contract": {
+    "case_id": "",
+    "title": "",
+    "chart_type": "",
+    "editable_source": "",
+    "exports": [],
+    "preview": "",
+    "data_map": "",
+    "annotation_check": [],
+    "sources": [],
+    "evidence": [],
+    "verification": [],
+    "change_log": [],
+    "missing_information": [],
+    "uncertainty": [],
+    "status": ""
+  }
+}

@@ -1,0 +1,130 @@
+{
+  "domain": "q8",
+  "synthetic": true,
+  "sources": [
+    "synthetic_source.md"
+  ],
+  "slides": [
+    {
+      "page": 1,
+      "role": "question",
+      "claim": "The source asks whether a calibration step improves reproducibility.",
+      "notes": "Pause to examine the assumptions behind this question statement and distinguish them from the cited observation.",
+      "transition": "Move to the next page while preserving the same source boundary.",
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Question: The source asks whether a calibration step improves reproducibility.",
+          "page": 1,
+          "section": "Question"
+        }
+      ],
+      "slots": {
+        "title": "Question focus under source control",
+        "body": [
+          "Keep the cited limitation visible before discussing any interpretation."
+        ]
+      },
+      "evidence_strength": "moderate",
+      "duration_seconds": 60
+    },
+    {
+      "page": 2,
+      "role": "method",
+      "claim": "Section 2 maps paired samples to the same calibration step.",
+      "notes": "Pause to examine the assumptions behind this method statement and distinguish them from the cited observation.",
+      "transition": "Move to the next page while preserving the same source boundary.",
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Method: Section 2 maps paired samples to the same calibration step.",
+          "page": 1,
+          "section": "Section 2"
+        }
+      ],
+      "slots": {
+        "title": "Method focus under source control",
+        "body": [
+          "Keep the cited limitation visible before discussing any interpretation."
+        ]
+      },
+      "evidence_strength": "moderate",
+      "duration_seconds": 60
+    },
+    {
+      "page": 3,
+      "role": "results",
+      "claim": "Figure 1 shows paired outcomes without establishing causality.",
+      "notes": "Pause to examine the assumptions behind this results statement and distinguish them from the cited observation.",
+      "transition": "Move to the next page while preserving the same source boundary.",
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Result: Figure 1 shows paired outcomes without establishing causality.",
+          "page": 1,
+          "figure": "Figure 1"
+        }
+      ],
+      "slots": {
+        "title": "Results focus under source control",
+        "body": [
+          "Keep the cited limitation visible before discussing any interpretation."
+        ]
+      },
+      "evidence_strength": "moderate",
+      "duration_seconds": 60
+    },
+    {
+      "page": 4,
+      "role": "backup",
+      "claim": "Section 5 defines the calibration audit used for questions.",
+      "notes": "Pause to examine the assumptions behind this backup statement and distinguish them from the cited observation.",
+      "transition": "Move to the next page while preserving the same source boundary.",
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Backup: Section 5 defines the calibration audit used for questions.",
+          "page": 1,
+          "section": "Section 5"
+        }
+      ],
+      "slots": {
+        "title": "Backup focus under source control",
+        "body": [
+          "Keep the cited limitation visible before discussing any interpretation."
+        ]
+      },
+      "evidence_strength": "moderate",
+      "duration_seconds": 0
+    }
+  ],
+  "mode": "scratch",
+  "constraints": {
+    "audience": "methods reviewers",
+    "talk_seconds": 180,
+    "slide_count": 4,
+    "slide_count_scope": "total",
+    "min_font_pt": 12
+  },
+  "qa": [
+    {
+      "question": "How is the audit defined for this discussion?",
+      "answer_points": [
+        "Use only the definition stated in the backup citation."
+      ],
+      "supporting_slide": 3,
+      "backup_slide": 4,
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Backup: Section 5 defines the calibration audit used for questions.",
+          "page": 1,
+          "section": "Section 5"
+        }
+      ]
+    }
+  ],
+  "tradeoffs": [
+    "This synthetic example assigns one minute to each main page and excludes the backup page."
+  ]
+}
