@@ -17,9 +17,17 @@ def result_check(name: str, problems: list[str], **details: Any) -> dict[str, An
 
 
 def verify_source_cells(graph: dict[str, Any], table: SourceTable) -> dict[str, Any]:
-    """Recheck every mapping against the selected in-memory source records."""
+    """Recheck every mapping against source records and graph-series values."""
     problems: list[str] = []
     mapping = graph.get("data_map", [])
+    points: dict[str, dict[str, Any]] = {}
+    for series in graph.get("series", []):
+        for point in series.get("points", []):
+            mark = str(point.get("mark_id", "<unknown>"))
+            if mark in points:
+                problems.append(f"duplicate graph-series mark: {mark}")
+            else:
+                points[mark] = point
     source_path = Path(table.path)
     if not source_path.is_file():
         problems.append(f"source file is no longer readable: {source_path}")
@@ -28,22 +36,53 @@ def verify_source_cells(graph: dict[str, Any], table: SourceTable) -> dict[str, 
     for item in mapping:
         mark = str(item.get("mark", "<unknown>"))
         try:
-            row = table.row_for_source_row(int(item["source_row"]))
+            source_row = int(item["source_row"])
+            row = table.row_for_source_row(source_row)
+            source_index = source_row - 1 if table.row_numbers is None else table.row_numbers.index(source_row)
+            _, expected_line = table.source_location(source_index)
+            if item.get("source_line") != expected_line:
+                problems.append(f"{mark}: source_line differs from the selected table row convention")
             for prefix in ("x", "y"):
                 column = item[f"{prefix}_column"]
                 if column not in table.fieldnames:
                     problems.append(f"{mark}: {prefix} column is absent: {column}")
                 elif item[f"{prefix}_raw"] != row[column]:
                     problems.append(f"{mark}: {prefix}_raw differs from source row {item['source_row']} column {column}")
-            error_column = item.get("error_column")
-            if error_column and item.get("error_raw") != row[error_column]:
-                problems.append(f"{mark}: error_raw differs from source column {error_column}")
-            if item.get("source_sha256") != table.sha256 or item.get("table") != table.name:
-                problems.append(f"{mark}: source table/hash identity differs from selected source")
+            expected_x = parse_number(row[item["x_column"]]) if graph.get("chart_type") in ("line", "scatter") else None
+            if item.get("x") != expected_x:
+                problems.append(f"{mark}: parsed x differs from its raw source cell or chart encoding")
             if item.get("y") != parse_number(row[item["y_column"]]):
                 problems.append(f"{mark}: parsed y differs from its raw source cell")
+            error_column = item.get("error_column")
+            if error_column:
+                if error_column not in table.fieldnames:
+                    problems.append(f"{mark}: error column is absent: {error_column}")
+                else:
+                    if item.get("error_raw") != row[error_column]:
+                        problems.append(f"{mark}: error_raw differs from source column {error_column}")
+                    if item.get("error") != parse_number(row[error_column]):
+                        problems.append(f"{mark}: parsed error differs from its raw source cell")
+            if item.get("source_sha256") != table.sha256 or item.get("table") != table.name or item.get("source_path") != table.path:
+                problems.append(f"{mark}: source table/path/hash identity differs from selected source")
+            point = points.get(mark)
+            if point is None:
+                problems.append(f"{mark}: data-map entry has no graph-series point")
+            else:
+                fields = ["source_row", "source_line", "x_raw", "y_raw", "y"]
+                if graph.get("chart_type") in ("line", "scatter"):
+                    fields.append("x")
+                for field in fields:
+                    if item.get(field) != point.get(field):
+                        problems.append(f"{mark}: data-map {field} differs from its graph-series point")
+                if error_column:
+                    for field in ("error_raw", "error"):
+                        if item.get(field) != point.get(field):
+                            problems.append(f"{mark}: data-map {field} differs from its graph-series point")
         except Exception as exc:
             problems.append(f"{mark}: {type(exc).__name__}: {exc}")
+    mapped_marks = {str(item.get("mark")) for item in mapping}
+    for mark in sorted(set(points) - mapped_marks):
+        problems.append(f"{mark}: graph-series point has no data-map entry")
     return result_check("source cells match data map", problems, checked_marks=len(mapping), source_sha256=table.sha256)
 
 

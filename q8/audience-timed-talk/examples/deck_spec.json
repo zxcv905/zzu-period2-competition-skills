@@ -86,6 +86,12 @@
           "quote": "Backup: Section 5 defines the calibration audit used for questions.",
           "page": 1,
           "section": "Section 5"
+        },
+        {
+          "source": "synthetic_source.md",
+          "quote": "Limitation: Section 4 says the small synthetic sample limits generalization.",
+          "page": 1,
+          "section": "Section 4"
         }
       ],
       "slots": {
@@ -120,6 +126,118 @@
           "quote": "Backup: Section 5 defines the calibration audit used for questions.",
           "page": 1,
           "section": "Section 5"
+        }
+      ]
+    },
+    {
+      "question": "What research question does the talk address?",
+      "answer_points": [
+        "The relationship between the calibration step and reproducibility is a question, not a demonstrated outcome."
+      ],
+      "supporting_slide": 1,
+      "backup_slide": 4,
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Question: The source asks whether a calibration step improves reproducibility.",
+          "page": 1,
+          "section": "Question"
+        }
+      ]
+    },
+    {
+      "question": "How are paired samples assigned?",
+      "answer_points": [
+        "They map to the same calibration step, as stated in the method citation."
+      ],
+      "supporting_slide": 2,
+      "backup_slide": 4,
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Method: Section 2 maps paired samples to the same calibration step.",
+          "page": 1,
+          "section": "Section 2"
+        }
+      ]
+    },
+    {
+      "question": "What is shown in Figure 1?",
+      "answer_points": [
+        "It shows paired outcomes only."
+      ],
+      "supporting_slide": 3,
+      "backup_slide": 4,
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Result: Figure 1 shows paired outcomes without establishing causality.",
+          "page": 1,
+          "figure": "Figure 1"
+        }
+      ]
+    },
+    {
+      "question": "Can the paired outcomes establish causality?",
+      "answer_points": [
+        "No; the source explicitly says causality is not established."
+      ],
+      "supporting_slide": 3,
+      "backup_slide": 4,
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Result: Figure 1 shows paired outcomes without establishing causality.",
+          "page": 1,
+          "figure": "Figure 1"
+        }
+      ]
+    },
+    {
+      "question": "What limits generalization?",
+      "answer_points": [
+        "The small synthetic sample limits generalization."
+      ],
+      "supporting_slide": 3,
+      "backup_slide": 4,
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Limitation: Section 4 says the small synthetic sample limits generalization.",
+          "page": 1,
+          "section": "Section 4"
+        }
+      ]
+    },
+    {
+      "question": "Which source section supports the method page?",
+      "answer_points": [
+        "The mapping is stated in Section 2; no broader protocol is inferred."
+      ],
+      "supporting_slide": 2,
+      "backup_slide": 4,
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Method: Section 2 maps paired samples to the same calibration step.",
+          "page": 1,
+          "section": "Section 2"
+        }
+      ]
+    },
+    {
+      "question": "Is improved reproducibility an established result?",
+      "answer_points": [
+        "No; reproducibility remains the stated research question."
+      ],
+      "supporting_slide": 1,
+      "backup_slide": 4,
+      "evidence": [
+        {
+          "source": "synthetic_source.md",
+          "quote": "Question: The source asks whether a calibration step improves reproducibility.",
+          "page": 1,
+          "section": "Question"
         }
       ]
     }

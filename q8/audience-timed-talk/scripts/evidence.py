@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import re
 import subprocess
 import zipfile
@@ -176,14 +177,19 @@ def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path,
             all_text, page_text, method = cache[key]
             search_space = all_text
             if page not in (None, ""):
-                try:
+                page_int = None
+                if isinstance(page, int) and not isinstance(page, bool):
+                    page_int = page
+                elif isinstance(page, float) and math.isfinite(page) and page.is_integer():
                     page_int = int(page)
-                    if page_text:
-                        search_space = page_text.get(page_int, "")
-                        if not search_space:
-                            errors.append(f"slide {slide_number}: source page {page_int} has no extracted text")
-                except (TypeError, ValueError):
-                    errors.append(f"slide {slide_number}: page must be an integer when supplied")
+                elif isinstance(page, str) and re.fullmatch(r"[1-9]\d*", page.strip()):
+                    page_int = int(page.strip())
+                if page_int is None or page_int < 1:
+                    errors.append(f"slide {slide_number}: page must be a positive integer when supplied; got {page!r}")
+                elif page_text:
+                    search_space = page_text.get(page_int, "")
+                    if not search_space:
+                        errors.append(f"slide {slide_number}: source page {page_int} has no extracted text")
             if normalize_text(quote) not in normalize_text(search_space):
                 # A page-scoped miss is not silently accepted against another page.
                 errors.append(f"slide {slide_number}: quote not found verbatim in {path.name}" + (f" page {page}" if page not in (None, "") else ""))

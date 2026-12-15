@@ -1,6 +1,6 @@
 # Synthetic timed-talk example (not an official case)
 
-This example has three one-minute main pages and one zero-second Q&A backup; the total slide count is four. Every claim and quotation is synthetic. From the package root:
+This example has three one-minute main pages, one zero-second Q&A backup and eight anticipated Q&A items; the total slide count is four. Every claim and quotation is synthetic. From the package root:
 
 ```sh
 python3 scripts/run_case.py --case examples/case.json --task examples/task.md \

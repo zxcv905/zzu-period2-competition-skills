@@ -350,10 +350,8 @@ def run(argv: list[str] | None = None) -> int:
             trade_text = str(tradeoffs)
         if not trade_text:
             trade_text = "- No scientific content was discarded or inferred by the engine; selection/tradeoffs remain in the Agent-authored page spec.\n"
-        trade_text += f"\n- Main talk timing sums to {constraints['talk_seconds']} seconds exactly unless an explicit nonzero tolerance is recorded.\n- Q&A backup slides have zero talk duration and are indexed in qa.json.\n"
+        trade_text += f"\n- Main talk timing sums to {constraints['talk_seconds']} seconds exactly unless explicit task text records a nonzero tolerance.\n- Q&A backup slides have zero talk duration and are indexed in qa.json.\n"
         (out_dir / "tradeoffs.md").write_text("# Run-local tradeoff record\n\n" + trade_text, encoding="utf-8", newline="\n")
-        if spec.get("qa_advisory"):
-            result["uncertainty"].append({"item": "Q&A breadth", "reason": spec["qa_advisory"]})
         result["artifact"].update({"audience": "audience.json", "qa": "qa.json", "tradeoffs": "tradeoffs.md"})
     if domain == "q9":
         result["artifact"]["layout_map"] = "layout_map.json"
@@ -367,7 +365,14 @@ def run(argv: list[str] | None = None) -> int:
     result["artifact"]["preview"] = render.get("png", [""])[0] if render.get("png") else ""
     result["artifact"].update({"outline": "outline.json", "pages": "pages.json", "layout_map": "layout_map.json",
                                "inspection": "inspection.json", "render_report": "render_report.json"})
-    result["change_log"].append({"file": "deck.pptx/deck.pdf/page-*.png", "change": "performed native inspection and actual LibreOffice/pdftoppm export", "reason": "runtime editability and rendering verification"})
+    if render.get("render_complete"):
+        render_change = f"performed native inspection and actual {render.get('renderer', 'PDF/PNG')} export"
+    elif render.get("pdf"):
+        render_change = "performed native inspection; actual LibreOffice PDF export succeeded, but complete one-PNG-per-page rendering did not"
+    else:
+        render_change = "performed native inspection; actual PDF/PNG rendering did not complete"
+    result["change_log"].append({"file": "deck.pptx/deck.pdf/page-*.png", "change": render_change,
+                                 "reason": "runtime editability and rendering verification; failed exports are not claimed as successful"})
     count_errors = actual_slide_count_errors(inspection, spec, build_report)
     result["verification"].append(_error_check("actual post-build PPTX slide-count constraint", count_errors))
     if count_errors:

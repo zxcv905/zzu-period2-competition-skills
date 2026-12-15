@@ -17,9 +17,9 @@ All scientific selection, audience adaptation and calibration are case-Agent dec
 
 Audience, duration and count are independently parsed from explicit task statements and compared with the spec. Conflicts fail. `slide_count_scope: total` counts backup pages; `main` excludes roles `backup`, `qa_backup`, `appendix` (and documented Chinese equivalents). Do not infer ambiguous counts from unrelated numbers in task text.
 
-Every non-backup page needs a positive numeric `duration_seconds`. Backup pages must have zero duration and are excluded from the talk sum. The sum must equal `talk_seconds` exactly by default. A nonzero `timing_tolerance_seconds` is honored only because it has been explicitly recorded in the spec; no implicit percentage tolerance is applied.
+Every non-backup page needs a positive numeric `duration_seconds`. Backup pages must have zero duration and are excluded from the talk sum. The sum must equal `talk_seconds` exactly by default. A nonzero `timing_tolerance_seconds` is honored only when explicit task text states that tolerance and agrees with the spec; a self-authored spec cannot loosen a fixed task duration, and no implicit percentage tolerance is applied.
 
-Each page additionally needs `role`, unique `claim`, native `slots.title/body`, exact page/quote evidence, non-repetitive `notes`, `transition`, and `evidence_strength`. Q8 page IDs must be unique, positive and match authored output order so citations and Q&A cannot drift. Supported labels are `strong`, `moderate`, `weak`, `speculative` and `强/中/弱/推测`. Weak/speculative claims may not say they prove, cause, guarantee or definitively establish something. This lexical guard is not a scientific assessment; residual calibration uncertainty belongs in the deliverable.
+Each page additionally needs `role`, unique `claim`, native `slots.title/body`, exact page/quote evidence with a positive integer source page when a page is supplied, non-repetitive `notes`, `transition`, and `evidence_strength`. Q8 page IDs must be unique, positive and match authored output order so citations and Q&A cannot drift. Supported labels are `strong`, `moderate`, `weak`, `speculative` and `强/中/弱/推测`. Weak/speculative claims may not say they prove, cause, guarantee or definitively establish something. This lexical guard is not a scientific assessment; residual calibration uncertainty belongs in the deliverable.
 
 ## Q&A shape
 
@@ -33,7 +33,7 @@ Each page additionally needs `role`, unique `claim`, native `slots.title/body`, 
 }]
 ```
 
-At least one backup page and one Q&A item are required. Supporting pages must exist; backup indices must point to backup pages. Each Q&A item must share at least one exact `(source, quote)` with its supporting or backup page, preventing a valid-looking index from pointing to unrelated evidence. Q&A quotes and authored numbers receive the same source checks as slide claims. Fewer than eight anticipated questions produces an advisory uncertainty, not an invented hidden rejection rule.
+At least one backup page and eight anticipated Q&A items are required by the official Q8 instructions. Supporting pages must exist; backup indices must point to backup pages. Each Q&A item must share at least one exact `(source, quote)` with its supporting or backup page, preventing a valid-looking index from pointing to unrelated evidence. Q&A quotes and authored numbers receive the same source checks as slide claims. Fewer than eight items is an incomplete input specification, not a discretionary engine shortcut.
 
 `tradeoffs` may be a list or string and is written to `tradeoffs.md`. `audience.json` records constraints, main/total counts, per-page second allocations and the need for agent review; `qa.json` retains question-to-page mappings and exposes the referenced page claims.
 

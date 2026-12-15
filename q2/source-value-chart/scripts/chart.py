@@ -282,6 +282,12 @@ def build_graph(
     else:
         definitions = [(column, column, None) for column in y_columns]
 
+    # A unit-bearing line x column with numeric entries must not silently turn
+    # into a categorical axis merely because another x cell is nonnumeric.
+    numeric_line_x = (
+        chart_type == "line" and unit_label(x_column) is not None
+        and any(parse_number(row.get(x_column)) is not None for row in table.rows)
+    )
     series: list[dict[str, Any]] = []
     data_map: list[dict[str, Any]] = []
     omitted_rows: list[dict[str, Any]] = []
@@ -303,6 +309,8 @@ def build_graph(
                 invalid_column, invalid_raw, reason = x_column, x_raw, "missing or nonnumeric x required for scatter"
             elif chart_type == "line" and not x_raw.strip():
                 invalid_column, invalid_raw, reason = x_column, x_raw, "missing x"
+            elif numeric_line_x and x_numeric is None:
+                invalid_column, invalid_raw, reason = x_column, x_raw, "nonnumeric x in numeric line source"
             if reason:
                 omitted_rows.append({
                     "source_row": source_row, "source_line": source_line, "series": series_name,

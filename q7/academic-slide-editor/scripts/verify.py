@@ -111,7 +111,12 @@ def validate_spec(spec: dict[str, Any], constraints: dict[str, Any], domain: str
     if required_count not in (None, ""):
         try:
             required_count_int = int(required_count)
-            if len(counted) != required_count_int:
+            scoped_total_edit = (domain == "q7" and scope == "total"
+                                 and str(spec.get("mode", "")) in ("edit", "adapt"))
+            # A Q7 scoped edit lists only targets in pages.json.  Its total page
+            # count belongs to the starting deck and is checked after assembly;
+            # comparing it with the number of targets blocks valid local edits.
+            if not scoped_total_edit and len(counted) != required_count_int:
                 errors.append(f"slide_count mismatch ({scope}): required {required_count_int}, spec has {len(counted)}")
         except (TypeError, ValueError):
             errors.append("constraints.slide_count must be an integer")

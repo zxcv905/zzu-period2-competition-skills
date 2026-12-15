@@ -352,6 +352,17 @@ def parse_task_constraints(task_text: str) -> dict[str, Any]:
             seconds = number * 60 if unit.startswith(("min", "分钟")) else number
             found["talk_seconds"] = int(round(seconds))
             break
+    tolerance_patterns = (
+        r"(?i)(?:timing\s+tolerance|time\s+tolerance|duration\s+tolerance|tolerance|时长容差|时间容差|容差)\D{0,12}(\d+(?:\.\d+)?)\s*(minutes?|mins?|分钟|seconds?|secs?|秒)",
+        r"(?i)(?:±|\+/-)\s*(\d+(?:\.\d+)?)\s*(minutes?|mins?|分钟|seconds?|secs?|秒)",
+    )
+    for pattern in tolerance_patterns:
+        match = re.search(pattern, task_text)
+        if match:
+            number, unit = float(match.group(1)), match.group(2).lower()
+            seconds = number * 60 if unit.startswith(("min", "分钟")) else number
+            found["timing_tolerance_seconds"] = int(round(seconds))
+            break
     count_patterns = (
         r"(?i)(?:slide_count|slide count|main slide count|total slide count|幻灯片页数|总页数|页数)\D{0,12}(\d+)\s*(?:slides?|页)?",
         r"(?i)(\d+)\s*(?:slides?|页)(?:\s+(?:total|main))?\s*(?:limit|maximum|max|上限|总)?",
@@ -382,7 +393,7 @@ def merged_constraints(spec: dict[str, Any], task_text: str) -> tuple[dict[str, 
     if not isinstance(raw, dict):
         raw = {}
     result = dict(raw)
-    for key in ("audience", "talk_seconds", "slide_count", "slide_count_scope", "min_font_pt"):
+    for key in ("audience", "talk_seconds", "slide_count", "slide_count_scope", "min_font_pt", "timing_tolerance_seconds"):
         if key not in result and key in spec:
             result[key] = spec[key]
     task = parse_task_constraints(task_text)
@@ -391,7 +402,7 @@ def merged_constraints(spec: dict[str, Any], task_text: str) -> tuple[dict[str, 
         if key in result:
             left = str(result[key]).strip().casefold() if key == "audience" else result[key]
             right = str(value).strip().casefold() if key == "audience" else value
-            if key in ("talk_seconds", "slide_count") and left != right:
+            if key in ("talk_seconds", "slide_count", "timing_tolerance_seconds") and left != right:
                 try:
                     equal = float(left) == float(right)
                 except (TypeError, ValueError):

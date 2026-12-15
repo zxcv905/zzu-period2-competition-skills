@@ -86,8 +86,9 @@ def contract_description(case: dict[str, Any]) -> tuple[dict[str, Any], str | No
         return contract_description({"output_contract": fields})
     if isinstance(contract.get("required"), list) and set(contract) <= {"required", "description", "version", "type"}:
         return {str(key): "" for key in contract["required"]}, None
-    metadata = {"description", "version", "type", "required"}
-    return {key: value for key, value in contract.items() if key not in metadata}, None
+    # In a plain field mapping these are literal contract keys, not schema
+    # metadata. The runtime contract requires every original key at the root.
+    return dict(contract), None
 
 
 def source_table_from_records(
@@ -145,7 +146,15 @@ def read_excel_table(path: Path, task: str) -> SourceTable:
         raise ChartError("openpyxl is unavailable; export the intended Excel sheet as a verified UTF-8 CSV and rerun with --table") from exc
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
-        named = [name for name in workbook.sheetnames if name.lower() in task.lower()]
+        named = []
+        for name in workbook.sheetnames:
+            escaped = re.escape(name)
+            contextual_mention = (
+                re.search(rf"(?:\b(?:sheet|worksheet)\b|工作表)\s*(?:named\s*)?[:：]?\s*[\"'`]?{escaped}[\"'`]?(?![\w])", task, re.I)
+                or re.search(rf"\bfrom\s+[\"'`]?{escaped}[\"'`]?(?![\w])", task, re.I)
+            )
+            if contextual_mention:
+                named.append(name)
         if len(workbook.sheetnames) > 1 and len(named) != 1:
             raise ChartError(f"select one Excel sheet explicitly; available sheets: {', '.join(workbook.sheetnames)}")
         sheet = workbook[named[0] if named else workbook.sheetnames[0]]

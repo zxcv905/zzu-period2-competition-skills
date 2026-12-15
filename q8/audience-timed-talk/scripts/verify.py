@@ -144,6 +144,9 @@ def validate_spec(spec: dict[str, Any], constraints: dict[str, Any], domain: str
                 tolerance = float(constraints["timing_tolerance_seconds"])
             if not math.isfinite(tolerance) or tolerance < 0:
                 errors.append("timing tolerance must be finite and nonnegative")
+            task_values = constraints.get("task_values", {})
+            if tolerance > 0 and (not isinstance(task_values, dict) or "timing_tolerance_seconds" not in task_values):
+                errors.append("nonzero timing tolerance is not explicit in task text; deck_spec cannot loosen the fixed talk duration")
             if math.isfinite(total) and math.isfinite(target) and math.isfinite(tolerance) and abs(total - target) > tolerance + 1e-6:
                 errors.append(f"main-slide durations total {total:g}s, talk target {target:g}s, explicit tolerance {tolerance:g}s")
         except (TypeError, ValueError):
@@ -228,8 +231,7 @@ def validate_spec(spec: dict[str, Any], constraints: dict[str, Any], domain: str
                     if not cited.intersection(linked):
                         errors.append(f"qa[{qindex}] evidence must share at least one exact source quote with its supporting_slide or backup_slide")
             if len(qa) < 8:
-                # This is a guide recommendation, not a hidden rejection rule.
-                spec.setdefault("qa_advisory", "Fewer than eight anticipated questions; sufficiency requires case-Agent judgment.")
+                errors.append(f"Q8 requires at least 8 anticipated Q&A items; spec has {len(qa)}")
     if domain == "q9":
         if not spec.get("template_path") and not spec.get("starting_deck"):
             errors.append("Q9 requires explicit existing template_path or starting_deck")

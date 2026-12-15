@@ -25,7 +25,7 @@ Statuses are separate:
 
 - `deck.pptx`: native OOXML text/placeholders/images and editable notes; never a page-image impersonation.
 - `deck.pdf`: only when actual LibreOffice export succeeds.
-- `page-NN.png`: only from actual `pdftoppm` output; each file is decoded, dimension-checked and sampled for nonblank pixels.
+- `page-NN.png`: only from actual `pdftoppm` output or real PDF pages rendered by the PyMuPDF fallback; each file is decoded, dimension-checked and sampled for nonblank pixels.
 - `outline.json`, `pages.json`, `fit_report.json`: Agent-authored content and measured font-fit history.
 - `layout_map.json`: before/after layout, placeholder, theme and inheritance records.
 - `inspection.json`: OOXML parse, native text, notes, relationship, slide-layout and media readback.
