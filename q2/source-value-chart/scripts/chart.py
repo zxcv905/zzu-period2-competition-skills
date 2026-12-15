@@ -10,6 +10,7 @@ import colorsys
 import csv
 import hashlib
 import html
+import io
 import math
 import re
 from dataclasses import dataclass
@@ -28,6 +29,9 @@ class SourceTable:
     sha256: str
     fieldnames: list[str]
     rows: list[dict[str, str]]
+    row_numbers: list[int] | None = None
+    line_numbers: list[int | None] | None = None
+    row_convention: str = "source_row is 1-based excluding the header; source_line is the physical 1-based starting line including the header"
 
     def source_record(self) -> dict[str, Any]:
         return {
@@ -36,8 +40,25 @@ class SourceTable:
             "sha256": self.sha256,
             "data_rows": len(self.rows),
             "columns": self.fieldnames,
-            "row_convention": "source_row is 1-based excluding the header; source_line includes the header",
+            "row_convention": self.row_convention,
         }
+
+    def source_location(self, index: int) -> tuple[int, int | None]:
+        source_row = self.row_numbers[index] if self.row_numbers is not None else index + 1
+        source_line = self.line_numbers[index] if self.line_numbers is not None else source_row + 1
+        return source_row, source_line
+
+    def row_for_source_row(self, source_row: int) -> dict[str, str]:
+        if self.row_numbers is None:
+            index = source_row - 1
+        else:
+            try:
+                index = self.row_numbers.index(source_row)
+            except ValueError as exc:
+                raise ChartError(f"source row {source_row} is absent from the selected table") from exc
+        if not 0 <= index < len(self.rows):
+            raise ChartError(f"source row {source_row} is outside the selected table")
+        return self.rows[index]
 
 
 NUMBER_RE = re.compile(
@@ -72,12 +93,18 @@ def normalized(name: str) -> str:
     return re.sub(r"[\s\-]+", "_", name.strip().lower())
 
 
+def is_95_ci(name: str) -> bool:
+    key = normalized(name)
+    compact = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", key)
+    return "95ci" in compact or "ci95" in compact or ("95" in key and ("confidence" in key or "置信" in key))
+
+
 def ancillary_role(name: str) -> str | None:
     key = normalized(name)
     bare = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", key)
     if bare in N_WORDS or key.startswith("n_") or key.endswith("_n") or bare == "n":
         return "n"
-    if any(word in key for word in ERROR_WORDS):
+    if is_95_ci(name) or any(word in key for word in ERROR_WORDS):
         return "error"
     if any(token in key for token in ("signif", "pvalue", "p_value", "显著", "p值")):
         return "significance"
@@ -106,19 +133,29 @@ def read_delimited(path: Path, table_name: str | None = None) -> SourceTable:
             delimiter = csv.Sniffer().sniff(text[:8192], delimiters=",\t;").delimiter
         except csv.Error as exc:
             raise ChartError(f"{path}: cannot determine table delimiter") from exc
-    reader = csv.DictReader(text.splitlines(), delimiter=delimiter)
-    if not reader.fieldnames:
-        raise ChartError(f"{path}: header row is missing")
-    fields = [str(item).strip() for item in reader.fieldnames]
-    if any(not item for item in fields) or len(set(fields)) != len(fields):
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    try:
+        header = next(reader)
+    except StopIteration as exc:
+        raise ChartError(f"{path}: header row is missing") from exc
+    fields = [str(item).strip() for item in header]
+    if not fields or any(not item for item in fields) or len(set(fields)) != len(fields):
         raise ChartError(f"{path}: column names must be non-empty and unique")
     rows: list[dict[str, str]] = []
-    for row in reader:
-        if None in row:
-            raise ChartError(f"{path}: row {len(rows) + 2} has more cells than the header")
-        cleaned = {field: (row.get(original) or "").strip() for field, original in zip(fields, reader.fieldnames)}
+    line_numbers: list[int] = []
+    previous_end = reader.line_num
+    for values in reader:
+        start_line = previous_end + 1
+        previous_end = reader.line_num
+        if not values:
+            continue
+        if len(values) > len(fields):
+            raise ChartError(f"{path}: line {start_line} has more cells than the header")
+        values += [""] * (len(fields) - len(values))
+        cleaned = {field: value.strip() for field, value in zip(fields, values)}
         if any(cleaned.values()):
             rows.append(cleaned)
+            line_numbers.append(start_line)
     if not rows:
         raise ChartError(f"{path}: no data rows")
     return SourceTable(
@@ -127,6 +164,8 @@ def read_delimited(path: Path, table_name: str | None = None) -> SourceTable:
         sha256=hashlib.sha256(raw).hexdigest(),
         fieldnames=fields,
         rows=rows,
+        line_numbers=line_numbers,
+        row_convention="source_row is the 1-based nonblank data-record index; source_line is the physical 1-based starting line including the header (multiline records span lines)",
     )
 
 
@@ -182,18 +221,23 @@ def infer_specification(table: SourceTable, task: str) -> dict[str, Any]:
         raise ChartError("x and y columns must be different")
     if any(column not in table.fieldnames for column in [x_column, *y_columns]):
         raise ChartError("selected x/y column is absent from the selected source table")
-    error_column = None
-    error_requested = bool(re.search(r"error\s*bars?|errorbars?|误差棒|误差线|standard\s+(?:deviation|error)", task, re.I))
-    if error_requested:
-        error_candidates = [column for column in table.fieldnames if ancillary_role(column) == "error"]
-        mentioned = [column for column in error_candidates if column.lower() in lower]
-        if len(mentioned) == 1:
-            error_column = mentioned[0]
-        elif len(error_candidates) == 1 and error_meaning(error_candidates[0]) in ("SD", "SEM", "95% CI"):
-            error_column = error_candidates[0]
-        else:
-            raise ChartError("the task requests error bars but no unique source-backed error column can be identified; pass --error-column after checking meaning and units")
+    error_column = infer_error_column(table, task)
     return {"chart_type": chart_type, "x_column": x_column, "y_columns": y_columns, "series_column": None, "error_column": error_column}
+
+
+def infer_error_column(table: SourceTable, task: str) -> str | None:
+    """Resolve a task-requested error column without inferring its meaning."""
+    error_requested = bool(re.search(r"error\s*bars?|errorbars?|误差棒|误差线|standard\s+(?:deviation|error)", task, re.I))
+    if not error_requested:
+        return None
+    lower = task.lower()
+    error_candidates = [column for column in table.fieldnames if ancillary_role(column) == "error"]
+    mentioned = [column for column in error_candidates if column.lower() in lower]
+    if len(mentioned) == 1:
+        return mentioned[0]
+    if len(error_candidates) == 1 and error_meaning(error_candidates[0]) in ("SD", "SEM", "95% CI"):
+        return error_candidates[0]
+    raise ChartError("the task requests error bars but no unique source-backed error column can be identified; pass --error-column after checking meaning and units")
 
 
 def build_graph(
@@ -246,16 +290,33 @@ def build_graph(
         for row_index, row in enumerate(table.rows, start=1):
             if group_value is not None and row[series_column] != group_value:
                 continue
+            source_row, source_line = table.source_location(row_index - 1)
             x_raw, y_raw = row[x_column], row[y_column]
             y = parse_number(y_raw)
             x_numeric = parse_number(x_raw)
-            if y is None or (chart_type in ("line", "scatter") and x_numeric is None and not x_raw):
-                omitted_rows.append({"source_row": row_index, "source_line": row_index + 1, "reason": "missing or nonnumeric y"})
+            invalid_column = None
+            invalid_raw = None
+            reason = None
+            if y is None:
+                invalid_column, invalid_raw, reason = y_column, y_raw, "missing or nonnumeric y"
+            elif chart_type == "scatter" and x_numeric is None:
+                invalid_column, invalid_raw, reason = x_column, x_raw, "missing or nonnumeric x required for scatter"
+            elif chart_type == "line" and not x_raw.strip():
+                invalid_column, invalid_raw, reason = x_column, x_raw, "missing x"
+            if reason:
+                omitted_rows.append({
+                    "source_row": source_row, "source_line": source_line, "series": series_name,
+                    "column": invalid_column, "raw_value": invalid_raw, "reason": reason,
+                })
                 continue
             error_raw = row.get(error_column, "") if error_column else ""
             error = parse_number(error_raw) if error_column else None
             if error_column and (error is None or error < 0):
-                omitted_rows.append({"source_row": row_index, "source_line": row_index + 1, "reason": "missing, nonnumeric or negative error value"})
+                omitted_rows.append({
+                    "source_row": source_row, "source_line": source_line, "series": series_name,
+                    "column": error_column, "raw_value": error_raw,
+                    "reason": "missing, nonnumeric or negative error value",
+                })
                 continue
             mark_id = f"mark-{chart_type}-{series_index}-{len(points)}"
             point = {
@@ -266,8 +327,8 @@ def build_graph(
                 "y": y,
                 "error_raw": error_raw,
                 "error": error,
-                "source_row": row_index,
-                "source_line": row_index + 1,
+                "source_row": source_row,
+                "source_line": source_line,
             }
             points.append(point)
             mapping = {
@@ -277,8 +338,8 @@ def build_graph(
                 "table": table.name,
                 "source_path": table.path,
                 "source_sha256": table.sha256,
-                "source_row": row_index,
-                "source_line": row_index + 1,
+                "source_row": source_row,
+                "source_line": source_line,
                 "x_column": x_column,
                 "x_raw": x_raw,
                 "y_column": y_column,
@@ -317,13 +378,14 @@ def error_meaning(column: str | None) -> str | None:
     if not column:
         return None
     key = normalized(column)
+    meanings = []
     if "sem" in key or "stderr" in key or "标准误" in key:
-        return "SEM"
+        meanings.append("SEM")
     if re.search(r"(^|_)sd($|_)", key) or "std" in key or "标准差" in key:
-        return "SD"
-    if "ci95" in key or "ci_95" in key or "95%ci" in key:
-        return "95% CI"
-    return "unspecified error column; confirm meaning from source before submission"
+        meanings.append("SD")
+    if is_95_ci(column):
+        meanings.append("95% CI")
+    return meanings[0] if len(meanings) == 1 else "unspecified error column; confirm meaning from source before submission"
 
 
 def unit_label(column: str) -> str | None:
@@ -516,7 +578,7 @@ def render_svg(graph: dict[str, Any], font_family: str, output_size: tuple[int, 
                 rect_y, rect_h = min(y_value, y_zero), abs(y_zero - y_value)
                 positions[point["mark_id"]] = (x + bar_width / 2, y_value)
                 bar_extents.append((point["mark_id"], x, x + max(1.0, bar_width - 2)))
-                out.append(f'<rect id="{point["mark_id"]}" data-source-row="{point["source_row"]}" data-replicate-index="{replicate_index}" data-value="{esc(point["y_raw"])}" x="{x:.2f}" y="{rect_y:.2f}" width="{max(1.0, bar_width-2):.2f}" height="{max(0.5, rect_h):.2f}" fill="{color}" fill-opacity="0.88"/>')
+                out.append(f'<rect id="{point["mark_id"]}" data-source-row="{point["source_row"]}" data-replicate-index="{replicate_index}" data-value="{esc(point["y_raw"])}" x="{x:.2f}" y="{rect_y:.2f}" width="{max(1.0, bar_width-2):.2f}" height="{(0.5 if rect_h == 0 else rect_h):.2f}" fill="{color}" fill-opacity="0.88"/>')
         else:
             for point in points:
                 index = categories.index(point["x_raw"])

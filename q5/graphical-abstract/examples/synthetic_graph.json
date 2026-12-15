@@ -3,7 +3,7 @@
   "domain": "q5",
   "canvas": {"width": 1200, "height": 1040, "background": "#ffffff", "dpi": 300},
   "title": {"id": "title", "text": "合成图形摘要（非正式案例）", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "合成图形摘要（非正式案例）"}},
-  "sources": [{"id": "synthetic", "path": "synthetic_source.md", "sha256": "f332fd4c2c7b9b904fbe3572dac769f45734d42cca3b667c0a6d95a38e30ef46"}],
+  "sources": [{"id": "synthetic", "path": "synthetic_source.md", "sha256": "860cf9938a88d2331a23453d0a722a1d1a401b4440081f1b924ffacc6814967a"}],
   "regions": [
     {"id": "problem_panel", "label": "问题", "panel_role": "problem", "reading_order": 1, "x": 40, "y": 90, "width": 540, "height": 300, "fill": "#f5f8fc", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "问题"}},
     {"id": "method_panel", "label": "方法", "panel_role": "method", "reading_order": 2, "x": 620, "y": 90, "width": 540, "height": 300, "fill": "#f8f5fc", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "方法"}},
@@ -13,8 +13,8 @@
   "nodes": [
     {"id": "problem_node", "label": "待解决问题", "category": "problem", "shape": "diamond", "x": 150, "y": 200, "width": 220, "height": 110, "parent": "problem_panel", "fill": "#deebf7", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "待解决问题"}},
     {"id": "method_node", "label": "合成方法", "category": "method", "shape": "rounded", "x": 730, "y": 210, "width": 220, "height": 90, "parent": "method_panel", "fill": "#e7d4ee", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "合成方法"}},
-    {"id": "result_node", "label": "核心结果", "category": "result", "shape": "ellipse", "x": 150, "y": 560, "width": 220, "height": 90, "parent": "result_panel", "fill": "#d9f0d3", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "核心结果"}},
-    {"id": "conclusion_node", "label": "来源结论", "category": "conclusion", "shape": "rounded", "x": 730, "y": 560, "width": 220, "height": 90, "parent": "conclusion_panel", "fill": "#fdd49e", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "来源结论"}}
+    {"id": "result_node", "label": "核心结果：A 18 mg\nB 12 mg", "category": "result", "shape": "ellipse", "x": 150, "y": 560, "width": 220, "height": 90, "parent": "result_panel", "fill": "#d9f0d3", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "line": 10, "quote": "核心结果：A 18 mg；B 12 mg。"}},
+    {"id": "conclusion_node", "label": "来源结论", "category": "conclusion", "shape": "rounded", "x": 730, "y": 560, "width": 220, "height": 90, "parent": "conclusion_panel", "fill": "#e69f00", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "来源结论"}}
   ],
   "edges": [
     {"id": "read_1_2", "src": "problem_node", "dst": "method_node", "kind": "sequence", "direction": "directed", "route": "straight", "cross_region": true, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "问题→方法→结果→结论。"}},

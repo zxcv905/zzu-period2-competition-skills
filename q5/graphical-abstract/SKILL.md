@@ -16,7 +16,7 @@ description: Use when creating or editing a single-page source-bound scientific 
    ```
    Missing spec is blocked/incomplete; the script never writes a scientific abstract automatically.
 5. Make visual positions follow problem→method→result→conclusion in row-major reading order. Number badges derive only from explicit sourced panel order. Use sourced sequence relations and explicit routes where helpful, without crossing unrelated elements.
-6. Inspect actual color and grayscale previews, panel order, labels, legend and glyph coverage. Default raster export is 300 dpi; task requirements conflict is an error, not a silent override.
+6. Bind every displayed number to a verified text/table quote; a visual-only element source needs a separate `value_source`. Use different shapes across node categories or ≥0.12 relative-luminance separation for equal shapes, and keep print text ≥7 pt. Inspect actual color/grayscale previews, panel order, labels, legend and glyph coverage. Default raster export is 300 dpi; task conflicts are errors.
 7. Keep text editable `<text>/<tspan>` and layers `regions/nodes/edges/labels/legend`. Any failed/review source, role, reading-order, geometry, font, contract or export check blocks `complete`.
 8. `run_state.json` preserves canonical field types while `result.json` mirrors the original contract by pure projection. Save partial results early and keep within 900 seconds and 64 requests.
 

@@ -1,0 +1,54 @@
+{
+  "schema_version": "source-constrained-graph/1.0",
+  "domain": "q4",
+  "canvas": {"width": 1200, "height": 650, "background": "#ffffff", "dpi": 200},
+  "title": {
+    "id": "title",
+    "text": "合成技术路线阶段与产出（非正式案例）",
+    "source": {"source_id": "synthetic_route", "type": "text_quote", "line": 3, "quote": "合成技术路线阶段与产出（非正式案例）"}
+  },
+  "sources": [
+    {"id": "synthetic_route", "path": "synthetic_route_source.md", "sha256": "6415de1b176d82902302e8dcf06b25d5514fb50aa2e0d9e1656e73999b758fd9"}
+  ],
+  "regions": [
+    {
+      "id": "route_region", "label": "技术路线", "x": 40, "y": 90, "width": 1120, "height": 300,
+      "fill": "#f7fbf4",
+      "source": {"source_id": "synthetic_route", "type": "text_quote", "line": 4, "quote": "技术路线"}
+    }
+  ],
+  "nodes": [
+    {
+      "id": "stage_prepare", "label": "材料准备", "category": "stage", "entity_type": "stage",
+      "stage_no": 1, "objective": "获得待处理材料", "method": "按来源清单配料",
+      "inputs": ["原料清单"], "outputs": ["待处理材料"],
+      "shape": "rounded", "x": 90, "y": 150, "width": 450, "height": 190,
+      "parent": "route_region", "fill": "#d9f0d3", "font_size": 15,
+      "source": {"source_id": "synthetic_route", "type": "text_quote", "line": 5, "quote": "阶段一 材料准备：目标为获得待处理材料，方法为按来源清单配料，输入为原料清单，产出为待处理材料。"}
+    },
+    {
+      "id": "stage_verify", "label": "路线验证", "category": "stage", "entity_type": "stage",
+      "stage_no": 2, "objective": "核对路线产出", "method": "按步骤核对",
+      "inputs": ["待处理材料"], "outputs": ["核对记录"],
+      "shape": "rounded", "x": 660, "y": 150, "width": 450, "height": 190,
+      "parent": "route_region", "fill": "#d9f0d3", "font_size": 15,
+      "source": {"source_id": "synthetic_route", "type": "text_quote", "line": 6, "quote": "阶段二 路线验证：目标为核对路线产出，方法为按步骤核对，输入为待处理材料，产出为核对记录。"}
+    }
+  ],
+  "edges": [
+    {
+      "id": "stage_dependency", "src": "stage_prepare", "dst": "stage_verify", "kind": "sequence",
+      "direction": "directed", "route": "straight", "cross_region": false,
+      "source": {"source_id": "synthetic_route", "type": "text_quote", "line": 7, "quote": "材料准备完成后进入路线验证。"}
+    }
+  ],
+  "annotations": [],
+  "legend": {
+    "id": "legend", "title": "图例", "x": 40, "y": 440, "width": 1120,
+    "source": {"source_id": "synthetic_route", "type": "text_quote", "line": 10, "quote": "图例"},
+    "items": [
+      {"id": "legend_stage", "element_type": "node", "category": "stage", "label": "阶段", "source": {"source_id": "synthetic_route", "type": "text_quote", "line": 8, "quote": "阶段"}},
+      {"id": "legend_sequence", "element_type": "edge", "category": "sequence", "label": "阶段依赖", "source": {"source_id": "synthetic_route", "type": "text_quote", "line": 9, "quote": "阶段依赖"}}
+    ]
+  }
+}

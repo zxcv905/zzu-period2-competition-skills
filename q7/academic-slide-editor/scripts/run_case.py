@@ -49,6 +49,8 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--task", default=None, help="task.md (defaults beside case, then /input/task.md)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--spec", default="/app/work/deck_spec.json")
+    parser.add_argument("--pages", default=None,
+                        help="optional pages.json list; replaces deck_spec.slides as the sole authored page source")
     parser.add_argument("--domain", choices=("q6", "q7", "q8", "q9"), default=None)
     return parser.parse_args(argv)
 
@@ -62,6 +64,31 @@ def _task_path(args: argparse.Namespace, case_path: Path) -> Path:
 
 def _public_spec(spec: dict[str, Any]) -> dict[str, Any]:
     return {key: copy.deepcopy(value) for key, value in spec.items() if not key.startswith("__")}
+
+
+def _with_pages_file(loaded_spec: dict[str, Any], args: argparse.Namespace,
+                     spec_path: Path, case_path: Path) -> tuple[dict[str, Any], Path | None]:
+    """Use an explicit pages.json as the only page-content input when supplied.
+
+    deck_spec.json retains run controls (mode, paths, constraints and dynamic
+    result_fields); page order, scoped targets, evidence, notes and slots come
+    exclusively from pages.json. No implicit case-specific page data is added.
+    """
+    selector = args.pages or loaded_spec.get("pages_file")
+    if not selector:
+        return loaded_spec, None
+    pages_path = resolve_input_path(str(selector), spec_path, case_path)
+    try:
+        data = read_json(pages_path)
+    except Exception as exc:
+        raise ValueError(f"pages.json required and readable: {pages_path}: {exc}") from exc
+    if isinstance(data, dict):
+        data = data.get("slides", data.get("pages"))
+    if not isinstance(data, list) or not data:
+        raise ValueError(f"pages.json must contain a non-empty slide list: {pages_path}")
+    spec = copy.deepcopy(loaded_spec)
+    spec["slides"] = data
+    return spec, pages_path
 
 
 def _source_path(spec: dict[str, Any], spec_path: Path, case_path: Path) -> tuple[Path | None, str | None]:
@@ -115,6 +142,7 @@ def run(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     case: dict[str, Any] = {}
+    contract_values: dict[str, Any] = {}
     case_error = ""
     try:
         loaded = read_json(case_path)
@@ -129,7 +157,7 @@ def run(argv: list[str] | None = None) -> int:
     if case_error:
         result["missing_information"].append({"field": "case.json", "reason": case_error})
         result["verification"].append(_error_check("case.json parsing", [case_error]))
-        finalize_result(case, case_path, out_dir, result)
+        finalize_result(case, case_path, out_dir, result, contract_values)
         return 0
     task_path = _task_path(args, case_path)
     task_text = ""
@@ -137,25 +165,37 @@ def run(argv: list[str] | None = None) -> int:
         try:
             task_text = task_path.read_text(encoding="utf-8-sig")
         except Exception as exc:
+            result["parse"]["status"] = "partial"
             result["missing_information"].append({"field": "task.md", "reason": str(exc)})
     else:
+        result["parse"]["status"] = "partial"
         result["missing_information"].append({"field": "task.md", "reason": f"not found: {task_path}"})
     domain = args.domain or profile().get("domain", "q6")
     try:
         loaded_spec = read_json(spec_path)
         if not isinstance(loaded_spec, dict):
             raise ValueError("deck_spec root must be an object")
+        loaded_spec, pages_path = _with_pages_file(loaded_spec, args, spec_path, case_path)
         spec = normalize_spec(loaded_spec)
+        raw_contract_values = spec.get("result_fields", {})
+        if not isinstance(raw_contract_values, dict):
+            raise ValueError("result_fields must be an object keyed by additional output_contract root fields")
+        contract_values = copy.deepcopy(raw_contract_values)
         if not args.domain and spec.get("domain") in ("q6", "q7", "q8", "q9"):
             domain = spec["domain"]
-        result["parse"] = {"status": "ok", "notes": [f"read case, task and {spec_path.name}; scientific claims are agent-authored"]}
+        parse_status = "partial" if any(x.get("field") == "task.md" for x in result["missing_information"]) else "ok"
+        page_note = f"; pages source={pages_path.name}" if pages_path else ""
+        result["parse"] = {"status": parse_status,
+                           "notes": [f"read case and {spec_path.name}{page_note}; scientific claims are agent-authored; task/source status recorded separately"]}
+        result["missing_information"] = [item for item in result["missing_information"]
+                                         if not (item.get("field") in contract_values and item.get("reason", "").startswith("no safe domain-specific mapping"))]
     except Exception as exc:
         message = f"deck_spec required and readable: {spec_path}: {exc}"
         result["parse"]["status"] = "partial" if result["parse"]["status"] != "failed" else "failed"
         result["case_status"] = "blocked"
         result["missing_information"].append({"field": "deck_spec.json", "reason": message})
         result["verification"].append(_error_check("deck_spec parsing", [message]))
-        finalize_result(case, case_path, out_dir, result)
+        finalize_result(case, case_path, out_dir, result, contract_values)
         return 0
     spec["__spec_path"] = str(spec_path)
     spec["__case_path"] = str(case_path)
@@ -193,7 +233,7 @@ def run(argv: list[str] | None = None) -> int:
     if preflight_errors:
         result["case_status"] = "blocked" if result["missing_information"] or any("must exist" in x or "required" in x.lower() for x in preflight_errors) else "incomplete"
         result["verification"].append(_error_check("overall preflight", preflight_errors))
-        finalize_result(case, case_path, out_dir, result)
+        finalize_result(case, case_path, out_dir, result, contract_values)
         return 0
     # Font discovery and layout inspection happen before content is written.
     font_path, font_method = discover_font(str(spec.get("font_family", "Liberation Sans")))
@@ -219,13 +259,13 @@ def run(argv: list[str] | None = None) -> int:
         result["case_status"] = "incomplete"
         # Save a valid partial result immediately after native assembly.
         result["verification"].append({"check": "native PPTX assembly", "result": "pass", "detail": "stdlib OOXML; python-pptx is not imported or required"})
-        finalize_result(case, case_path, out_dir, result)
+        finalize_result(case, case_path, out_dir, result, contract_values)
     except Exception as exc:
         message = f"PPTX assembly stopped safely: {type(exc).__name__}: {exc}"
         result["case_status"] = "incomplete"
         result["missing_information"].append({"field": "artifact.editability", "reason": message})
         result["verification"].append(_error_check("native PPTX assembly/template placeholder mapping", [message]))
-        finalize_result(case, case_path, out_dir, result)
+        finalize_result(case, case_path, out_dir, result, contract_values)
         return 0
     inspection = package.inspect()
     write_json(out_dir / "inspection.json", inspection)
@@ -298,7 +338,7 @@ def run(argv: list[str] | None = None) -> int:
     result["case_status"] = "complete" if not failed_checks and not result["missing_information"] else "incomplete"
     result["parse"]["status"] = "ok"
     result["parse"]["notes"].append(f"font={font_method}; domain={domain}; one case only")
-    finalize_result(case, case_path, out_dir, result)
+    finalize_result(case, case_path, out_dir, result, contract_values)
     return 0
 
 

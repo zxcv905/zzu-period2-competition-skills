@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import traceback
 from pathlib import Path
 from typing import Any
@@ -21,8 +22,8 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from caseio import (case_identifier, finalize_result, initial_result, merged_constraints,
-                    read_json, resolve_input_path, write_json)
+from caseio import (BudgetExceeded, case_identifier, check_deadline, finalize_result, initial_result,
+                    merged_constraints, output_contract, read_json, resolve_input_path, write_json)
 from evidence import validate_evidence
 from export import export_render
 from metrics import discover_font
@@ -83,7 +84,10 @@ def _error_check(name: str, errors: list[str]) -> dict[str, Any]:
 def _missing_from_errors(errors: list[str]) -> list[dict[str, str]]:
     missing = []
     for error in errors:
-        if any(token in error.lower() for token in ("does not exist", "not found", "required", "missing", "must be explicit", "exists", "no slide layout")) or "必须" in error:
+        lowered = error.lower()
+        if "quote not found" in lowered or "authored number/unit" in lowered or "locator" in lowered and "conflicts" in lowered:
+            continue
+        if any(token in lowered for token in ("does not exist", "must exist", "requires existing", "required", "missing", "must be explicit", "no slide layout")) or "必须" in error:
             missing.append({"field": "spec_preflight", "reason": error})
     return missing
 
@@ -108,13 +112,37 @@ def actual_slide_count_errors(inspection: dict[str, Any], spec: dict[str, Any], 
     return []
 
 
+def _case_deadline() -> tuple[float, float]:
+    """Reserve the final 60 seconds of the 900-second platform allowance."""
+    raw = os.environ.get("DECK_ENGINE_BUDGET_SECONDS", "840")
+    try:
+        seconds = float(raw)
+        if not (0 < seconds <= 900):
+            raise ValueError
+    except ValueError:
+        seconds = 840.0
+    return time.monotonic() + seconds, seconds
+
+
+def _budget_result(case: dict[str, Any], case_path: Path, out_dir: Path, result: dict[str, Any],
+                   exc: Exception, contract_values: dict[str, Any] | None = None) -> dict[str, Any]:
+    if result.get("parse", {}).get("status") != "failed":
+        result["parse"]["status"] = "partial"
+    result["case_status"] = "incomplete"
+    result["missing_information"].append({"field": "runtime.budget", "reason": str(exc)})
+    result["verification"].append({"check": "900-second bounded degradation", "result": "fail", "detail": str(exc)})
+    return finalize_result(case, case_path, out_dir, result, contract_values)
+
+
 def run(argv: list[str] | None = None) -> int:
+    deadline, budget_seconds = _case_deadline()
     args = arguments(argv)
     case_path = Path(args.case).resolve()
     spec_path = Path(args.spec).resolve()
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     case: dict[str, Any] = {}
+    contract_values: dict[str, Any] = {}
     case_error = ""
     try:
         loaded = read_json(case_path)
@@ -126,10 +154,12 @@ def run(argv: list[str] | None = None) -> int:
     result = initial_result(case, case_path, out_dir)
     result["parse"] = {"status": "failed" if case_error else "partial", "notes": [case_error or "case parsed; specification pending"]}
     result["case_status"] = "failed" if case_error else "incomplete"
+    result["parse"]["notes"].append(f"internal wall-clock budget={budget_seconds:g}s; platform allowance=900s")
+    write_json(out_dir / "result.json", result)
     if case_error:
         result["missing_information"].append({"field": "case.json", "reason": case_error})
         result["verification"].append(_error_check("case.json parsing", [case_error]))
-        finalize_result(case, case_path, out_dir, result)
+        finalize_result(case, case_path, out_dir, result, contract_values)
         return 0
     task_path = _task_path(args, case_path)
     task_text = ""
@@ -137,8 +167,10 @@ def run(argv: list[str] | None = None) -> int:
         try:
             task_text = task_path.read_text(encoding="utf-8-sig")
         except Exception as exc:
+            result["parse"]["status"] = "partial"
             result["missing_information"].append({"field": "task.md", "reason": str(exc)})
     else:
+        result["parse"]["status"] = "partial"
         result["missing_information"].append({"field": "task.md", "reason": f"not found: {task_path}"})
     domain = args.domain or profile().get("domain", "q6")
     try:
@@ -146,16 +178,26 @@ def run(argv: list[str] | None = None) -> int:
         if not isinstance(loaded_spec, dict):
             raise ValueError("deck_spec root must be an object")
         spec = normalize_spec(loaded_spec)
+        raw_contract_values = spec.get("result_fields", {})
+        if not isinstance(raw_contract_values, dict):
+            raise ValueError("result_fields must be an object keyed by additional output_contract root fields")
+        contract_values = copy.deepcopy(raw_contract_values)
         if not args.domain and spec.get("domain") in ("q6", "q7", "q8", "q9"):
             domain = spec["domain"]
-        result["parse"] = {"status": "ok", "notes": [f"read case, task and {spec_path.name}; scientific claims are agent-authored"]}
+        if result["parse"]["status"] != "failed":
+            result["parse"]["status"] = "partial" if any(x.get("field") == "task.md" for x in result["missing_information"]) else "ok"
+        result["parse"]["notes"] = [f"read case and {spec_path.name}; task/source parse status recorded separately",
+                                    f"internal wall-clock budget={budget_seconds:g}s; platform allowance=900s"]
+        result["missing_information"] = [item for item in result["missing_information"]
+                                         if not (item.get("field") in contract_values and item.get("reason", "").startswith("no safe domain-specific mapping"))]
+        write_json(out_dir / "result.json", result)
     except Exception as exc:
         message = f"deck_spec required and readable: {spec_path}: {exc}"
         result["parse"]["status"] = "partial" if result["parse"]["status"] != "failed" else "failed"
         result["case_status"] = "blocked"
         result["missing_information"].append({"field": "deck_spec.json", "reason": message})
         result["verification"].append(_error_check("deck_spec parsing", [message]))
-        finalize_result(case, case_path, out_dir, result)
+        finalize_result(case, case_path, out_dir, result, contract_values)
         return 0
     spec["__spec_path"] = str(spec_path)
     spec["__case_path"] = str(case_path)
@@ -177,8 +219,17 @@ def run(argv: list[str] | None = None) -> int:
         spec_errors.append("Q9 cannot use scratch mode")
     if mode == "scratch" and _template_required_by_task(task_text):
         spec_errors.append("task requires an existing template/starting deck but spec supplies no path")
-    evidence, sources, evidence_missing, uncertainty, evidence_errors = validate_evidence(spec, spec_path, case_path)
-    preflight_errors = list(dict.fromkeys(constraint_errors + spec_errors + evidence_errors + [m["reason"] for m in result["missing_information"]]))
+    try:
+        evidence, sources, evidence_missing, uncertainty, evidence_errors = validate_evidence(
+            spec, spec_path, case_path, deadline)
+    except BudgetExceeded as exc:
+        _budget_result(case, case_path, out_dir, result, exc, contract_values)
+        return 0
+    if any(error.startswith("source extraction failed") or "source does not exist" in error for error in evidence_errors):
+        result["parse"]["status"] = "partial"
+    input_diagnostics = [m["reason"] for m in result["missing_information"]
+                         if not m.get("reason", "").startswith("no safe domain-specific mapping")]
+    preflight_errors = list(dict.fromkeys(constraint_errors + spec_errors + evidence_errors + input_diagnostics))
     result["evidence"] = evidence
     result["sources"] = sources
     result["uncertainty"] = uncertainty
@@ -191,17 +242,27 @@ def run(argv: list[str] | None = None) -> int:
          "detail": "no paper claims generated; spec is authored by the case Agent after reading real materials"},
     ]
     if preflight_errors:
-        result["case_status"] = "blocked" if result["missing_information"] or any("must exist" in x or "required" in x.lower() for x in preflight_errors) else "incomplete"
+        blocking_fields = {"task.md", "source_extraction", "spec_preflight"}
+        blocking = [item for item in result["missing_information"]
+                    if item.get("field") in blocking_fields or str(item.get("field", "")).startswith("slides[")]
+        result["case_status"] = "blocked" if blocking else "incomplete"
         result["verification"].append(_error_check("overall preflight", preflight_errors))
-        finalize_result(case, case_path, out_dir, result)
+        finalize_result(case, case_path, out_dir, result, contract_values)
         return 0
     # Font discovery and layout inspection happen before content is written.
+    try:
+        check_deadline(deadline, "font discovery and PPTX assembly")
+    except BudgetExceeded as exc:
+        _budget_result(case, case_path, out_dir, result, exc, contract_values)
+        return 0
     font_path, font_method = discover_font(str(spec.get("font_family", "Liberation Sans")))
     if font_path:
         spec["font_path"] = font_path
     result["change_log"].append({"file": "layout_map.json", "change": "inspected master/layout/placeholder idx/type/name and theme before writing", "reason": "explicit template mapping required"})
     if font_method.startswith("substitute"):
         result["uncertainty"].append({"item": "font substitution", "reason": font_method})
+        result["change_log"].append({"file": "font-metrics", "change": font_method,
+                                     "reason": "requested font was not an exact fontconfig family match; measured with the disclosed local substitute"})
     package: DeckPackage | None = None
     build_report: dict[str, Any] = {}
     try:
@@ -219,13 +280,13 @@ def run(argv: list[str] | None = None) -> int:
         result["case_status"] = "incomplete"
         # Save a valid partial result immediately after native assembly.
         result["verification"].append({"check": "native PPTX assembly", "result": "pass", "detail": "stdlib OOXML; python-pptx is not imported or required"})
-        finalize_result(case, case_path, out_dir, result)
+        finalize_result(case, case_path, out_dir, result, contract_values)
     except Exception as exc:
         message = f"PPTX assembly stopped safely: {type(exc).__name__}: {exc}"
         result["case_status"] = "incomplete"
         result["missing_information"].append({"field": "artifact.editability", "reason": message})
         result["verification"].append(_error_check("native PPTX assembly/template placeholder mapping", [message]))
-        finalize_result(case, case_path, out_dir, result)
+        finalize_result(case, case_path, out_dir, result, contract_values)
         return 0
     inspection = package.inspect()
     write_json(out_dir / "inspection.json", inspection)
@@ -276,7 +337,9 @@ def run(argv: list[str] | None = None) -> int:
         result["artifact"].update({"audience": "audience.json", "qa": "qa.json", "tradeoffs": "tradeoffs.md"})
     if domain == "q9":
         result["artifact"]["layout_map"] = "layout_map.json"
-    render = export_render(deck_path, out_dir, inspection.get("slide_count", 0))
+    slide_size = final_map.get("slide_size", {})
+    aspect_ratio = (slide_size.get("cx") / slide_size.get("cy")) if slide_size.get("cy") else None
+    render = export_render(deck_path, out_dir, inspection.get("slide_count", 0), deadline, aspect_ratio)
     result["verification"].extend(render.get("checks", []))
     if render.get("pdf"):
         result["verification"].append(pdf_text_roundtrip(out_dir / render["pdf"], inspection))
@@ -295,10 +358,9 @@ def run(argv: list[str] | None = None) -> int:
     # Deduplicate diagnostics without changing their object/list types.
     result["missing_information"] = list({(x.get("field", ""), x.get("reason", "")): x for x in result["missing_information"] if isinstance(x, dict)}.values())
     result["uncertainty"] = list({(x.get("item", ""), x.get("reason", "")): x for x in result["uncertainty"] if isinstance(x, dict)}.values())
-    result["case_status"] = "complete" if not failed_checks and not result["missing_information"] else "incomplete"
-    result["parse"]["status"] = "ok"
+    result["case_status"] = "complete" if not failed_checks and not result["missing_information"] and result["parse"]["status"] == "ok" else "incomplete"
     result["parse"]["notes"].append(f"font={font_method}; domain={domain}; one case only")
-    finalize_result(case, case_path, out_dir, result)
+    finalize_result(case, case_path, out_dir, result, contract_values)
     return 0
 
 

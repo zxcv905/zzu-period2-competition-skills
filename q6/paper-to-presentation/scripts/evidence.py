@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
-from caseio import resolve_input_path
+from caseio import check_deadline, resolve_input_path, subprocess_timeout
 
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -23,6 +23,22 @@ NUMBER_RE = re.compile(r"(?<![\w.])[-+−]?\d+(?:[.,]\d+)*(?:\s*(?:%|‰|(?:[A-Z
 
 def normalize_text(text: Any) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def contains_locator(text: Any, locator: Any) -> bool:
+    """Match a complete locator label, avoiding Figure 1 vs Figure 10 drift."""
+    haystack = normalize_text(text).casefold()
+    needle = normalize_text(locator).casefold()
+    if not needle:
+        return False
+    pattern = r"(?<![\w])" + r"\s+".join(re.escape(part) for part in needle.split()) + r"(?![\w])"
+    return re.search(pattern, haystack, re.I) is not None
+
+
+def figure_labels(text: Any, kind: str = "figure") -> set[str]:
+    label = r"fig(?:ure)?" if kind == "figure" else r"table"
+    return {match.group(0).casefold() for match in re.finditer(
+        rf"(?i)\b(?:{label})\s*\.?\s*[A-Za-z]?\d+[A-Za-z]?", normalize_text(text))}
 
 
 def _pptx_text(path: Path) -> tuple[str, dict[int, str]]:
@@ -48,8 +64,9 @@ def _pptx_text(path: Path) -> tuple[str, dict[int, str]]:
     return "\n\n".join(pages.values()), pages
 
 
-def extract_source(path: Path) -> tuple[str, dict[int, str], str]:
+def extract_source(path: Path, deadline: float | None = None) -> tuple[str, dict[int, str], str]:
     """Return all text, optional per-page text, and extraction method."""
+    check_deadline(deadline, f"source extraction: {path.name}")
     suffix = path.suffix.lower()
     if suffix in (".md", ".txt", ".csv", ".json", ".py", ".xml", ".yaml", ".yml"):
         text = path.read_text(encoding="utf-8-sig", errors="strict")
@@ -61,7 +78,8 @@ def extract_source(path: Path) -> tuple[str, dict[int, str], str]:
         try:
             proc = subprocess.run(
                 ["pdftotext", "-layout", str(path), "-"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=45,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                timeout=subprocess_timeout(deadline, 45),
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ValueError(f"pdftotext unavailable or timed out: {exc}") from exc
@@ -91,7 +109,8 @@ def evidence_for_slide(slide: dict[str, Any]) -> list[dict[str, Any]]:
     return result
 
 
-def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path) -> tuple[
+def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path,
+                      deadline: float | None = None) -> tuple[
     list[dict[str, Any]], list[dict[str, Any]], list[dict[str, str]], list[dict[str, str]], list[str]
 ]:
     """Validate exact quotations and numeric fidelity without judging science.
@@ -112,6 +131,7 @@ def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path) ->
     if not isinstance(slides, list):
         slides = []
     for slide_number, slide in enumerate(slides, 1):
+        check_deadline(deadline, f"evidence validation for slide {slide_number}")
         if not isinstance(slide, dict):
             errors.append(f"slide {slide_number}: not an object")
             continue
@@ -148,7 +168,7 @@ def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path) ->
             key = str(path)
             if key not in cache:
                 try:
-                    cache[key] = extract_source(path)
+                    cache[key] = extract_source(path, deadline)
                 except (OSError, ValueError, zipfile.BadZipFile, ET.ParseError, UnicodeError) as exc:
                     errors.append(f"source extraction failed for {path}: {exc}")
                     missing.append({"field": "source_extraction", "reason": f"{path}: {exc}"})
@@ -167,6 +187,18 @@ def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path) ->
             if normalize_text(quote) not in normalize_text(search_space):
                 # A page-scoped miss is not silently accepted against another page.
                 errors.append(f"slide {slide_number}: quote not found verbatim in {path.name}" + (f" page {page}" if page not in (None, "") else ""))
+            for locator_kind in ("section", "figure", "table"):
+                locator_value = item.get(locator_kind)
+                if locator_value in (None, ""):
+                    continue
+                in_quote = contains_locator(quote, locator_value)
+                in_page = contains_locator(search_space, locator_value)
+                if not in_quote and not in_page:
+                    errors.append(f"slide {slide_number}: {locator_kind} locator {locator_value!r} not found on the cited source page/quote")
+                if locator_kind in ("figure", "table"):
+                    labels = figure_labels(quote, locator_kind)
+                    if labels and not in_quote:
+                        errors.append(f"slide {slide_number}: {locator_kind} locator {locator_value!r} conflicts with label in its quote")
             quotes_for_page.append(quote)
             if page in (None, "") and not any(item.get(key) not in (None, "") for key in ("row", "field")):
                 errors.append(f"slide {slide_number}: evidence needs page, row, or field localization in addition to quote")
@@ -188,7 +220,8 @@ def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path) ->
         # Page numbers, durations and layout coordinates are intentionally not
         # scientific claim text and are therefore excluded.
         slots = slide.get("slots", {}) if isinstance(slide.get("slots", {}), dict) else {}
-        authored = [slide.get("claim", ""), slots.get("title", "")]
+        authored = [slide.get("claim", ""), slots.get("title", ""),
+                    slide.get("notes", ""), slide.get("transition", "")]
         body = slots.get("body", [])
         authored.extend(body if isinstance(body, list) else [body])
         combined_quotes = " ".join(quotes_for_page)
@@ -222,7 +255,7 @@ def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path) ->
             "slots": {"title": "", "body": answers},
             "evidence": qa_item.get("evidence", []),
         }]}
-        sub_evidence, sub_sources, sub_missing, sub_uncertainty, sub_errors = validate_evidence(sub_spec, spec_path, case_path)
+        sub_evidence, sub_sources, sub_missing, sub_uncertainty, sub_errors = validate_evidence(sub_spec, spec_path, case_path, deadline)
         errors.extend(f"Q8 qa[{qa_index}] {message}" for message in sub_errors)
         missing.extend({"field": f"qa[{qa_index}].{item['field']}", "reason": item["reason"]} for item in sub_missing)
         uncertainty.extend(sub_uncertainty)
@@ -261,4 +294,12 @@ def evidence_coverage_by_role(slides: list[dict[str, Any]], domain: str) -> list
             ev = evidence_for_slide(slide)
             if not any(any(item.get(key) not in (None, "") for key in ("section", "figure", "table")) for item in ev):
                 errors.append(f"Q6 slide {number}: evidence needs a section, figure, or table locator")
+            slots = slide.get("slots", {}) if isinstance(slide.get("slots", {}), dict) else {}
+            images = slots.get("images", []) if isinstance(slots.get("images", []), list) else []
+            for image_number, image in enumerate(images, 1):
+                image_evidence = _flatten_evidence(image.get("evidence")) if isinstance(image, dict) else []
+                if not image_evidence:
+                    errors.append(f"Q6 slide {number} image {image_number}: image-specific source evidence is required")
+                elif not any(any(item.get(key) not in (None, "") for key in ("figure", "table")) for item in image_evidence):
+                    errors.append(f"Q6 slide {number} image {image_number}: evidence needs the real source figure or table locator")
     return errors

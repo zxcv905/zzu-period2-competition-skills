@@ -70,16 +70,26 @@ def validate_spec(spec: dict[str, Any], constraints: dict[str, Any], domain: str
     if not isinstance(slides, list) or not slides:
         return ["deck_spec must contain a non-empty slides (or outline + pages) list"]
     claims: dict[str, int] = {}
+    page_identities: dict[int, int] = {}
     for index, slide in enumerate(slides, 1):
         if not isinstance(slide, dict):
             errors.append(f"slide {index}: expected object")
             continue
         if slide.get("action") == "preserve" and not slide.get("claim"):
             continue
+        raw_page = slide.get("page", index)
+        if not isinstance(raw_page, int) or isinstance(raw_page, bool) or raw_page < 1:
+            errors.append(f"slide {index}: page must be a positive integer for evidence mapping")
+        else:
+            if raw_page in page_identities:
+                errors.append(f"slide {index}: page identity duplicates slide {page_identities[raw_page]}")
+            page_identities[raw_page] = index
+            if domain in ("q6", "q8") and str(spec.get("mode", "scratch")) != "edit" and raw_page != index:
+                errors.append(f"slide {index}: {domain.upper()} page identity must match authored output order ({index}), got {raw_page}")
         for field in ("role", "claim", "notes", "transition"):
             if not normalize_text(slide.get(field)):
                 errors.append(f"slide {index}: {field} is required")
-        claim_key = normalize_text(slide.get("claim")).casefold()
+        claim_key = re.sub(r"[^\w\u4e00-\u9fff]+", " ", normalize_text(slide.get("claim")).casefold()).strip()
         if claim_key in claims:
             errors.append(f"slide {index}: claim duplicates slide {claims[claim_key]}")
         elif claim_key:
@@ -94,6 +104,8 @@ def validate_spec(spec: dict[str, Any], constraints: dict[str, Any], domain: str
         images = slots.get("images", []) if isinstance(slots, dict) else []
         if images and not isinstance(images, list):
             errors.append(f"slide {index}: slots.images must be a list")
+        elif isinstance(images, list) and any(not isinstance(image, dict) for image in images):
+            errors.append(f"slide {index}: every slots.images item must be an object")
     errors.extend(evidence_coverage_by_role(slides, domain))
     scope = constraints.get("slide_count_scope", "total")
     counted = [s for s in slides if scope == "total" or not is_backup(s)] if isinstance(slides, list) else []
@@ -168,8 +180,34 @@ def validate_spec(spec: dict[str, Any], constraints: dict[str, Any], domain: str
         if not isinstance(qa, list) or not qa:
             errors.append("Q8 requires non-empty qa list with answer and slide mappings")
         else:
-            backup_pages = {int(s.get("page", i)) for i, s in enumerate(slides, 1) if is_backup(s)}
-            all_pages = set(range(1, len(slides) + 1))
+            page_to_slide = {
+                s.get("page", i): s for i, s in enumerate(slides, 1)
+                if isinstance(s, dict) and isinstance(s.get("page", i), int)
+                and not isinstance(s.get("page", i), bool) and s.get("page", i) > 0
+            }
+            backup_pages = {page for page, slide in page_to_slide.items() if is_backup(slide)}
+            all_pages = set(page_to_slide)
+
+            def page_reference(value: Any) -> int | None:
+                if isinstance(value, bool):
+                    return None
+                if isinstance(value, int):
+                    return value
+                if isinstance(value, float) and value.is_integer():
+                    return int(value)
+                if isinstance(value, str) and re.fullmatch(r"[1-9]\d*", value.strip()):
+                    return int(value)
+                return None
+
+            def evidence_keys(slide: dict[str, Any]) -> set[tuple[str, str]]:
+                keys = set()
+                for evidence in evidence_for_slide(slide):
+                    source = evidence.get("source", evidence.get("file", evidence.get("source_path", "")))
+                    quote = normalize_text(evidence.get("quote")).casefold()
+                    if source and quote:
+                        keys.add((str(source), quote))
+                return keys
+
             for qindex, item in enumerate(qa, 1):
                 if not isinstance(item, dict):
                     errors.append(f"qa[{qindex}] must be object")
@@ -178,13 +216,17 @@ def validate_spec(spec: dict[str, Any], constraints: dict[str, Any], domain: str
                     errors.append(f"qa[{qindex}] needs question and answer_points")
                 if not item.get("evidence"):
                     errors.append(f"qa[{qindex}] needs source evidence")
-                try:
-                    if int(item.get("backup_slide")) not in backup_pages:
-                        errors.append(f"qa[{qindex}] backup_slide must refer to a backup page")
-                    if int(item.get("supporting_slide")) not in all_pages:
-                        errors.append(f"qa[{qindex}] supporting_slide outside deck")
-                except (TypeError, ValueError):
-                    errors.append(f"qa[{qindex}] supporting_slide and backup_slide must be integers")
+                supporting = page_reference(item.get("supporting_slide"))
+                backup = page_reference(item.get("backup_slide"))
+                if supporting is None or supporting not in all_pages:
+                    errors.append(f"qa[{qindex}] supporting_slide must be an integer referring to an actual authored page")
+                if backup is None or backup not in backup_pages:
+                    errors.append(f"qa[{qindex}] backup_slide must be an integer referring to a backup page")
+                if supporting in all_pages and backup in backup_pages and item.get("evidence"):
+                    cited = evidence_keys({"evidence": item.get("evidence")})
+                    linked = evidence_keys(page_to_slide[supporting]) | evidence_keys(page_to_slide[backup])
+                    if not cited.intersection(linked):
+                        errors.append(f"qa[{qindex}] evidence must share at least one exact source quote with its supporting_slide or backup_slide")
             if len(qa) < 8:
                 # This is a guide recommendation, not a hidden rejection rule.
                 spec.setdefault("qa_advisory", "Fewer than eight anticipated questions; sufficiency requires case-Agent judgment.")
@@ -252,8 +294,12 @@ def check_placeholder_roundtrip(package: DeckPackage, spec: dict[str, Any], buil
         notes = normalize_text(package.notes_text(handle.path))
         if normalize_text(slide.get("notes")) not in notes:
             errors.append(f"slide {index}: notes roundtrip failed")
-    return {"check": "placeholder and notes write/readback", "result": "pass" if not errors else "fail",
-            "detail": "; ".join(errors) or "native placeholder idx/type/name retained; title and notes text round-tripped"}
+        if "Transition: " + normalize_text(slide.get("transition")) not in notes:
+            errors.append(f"slide {index}: transition roundtrip failed")
+        if spec.get("domain", "q6") == "q6" and "Evidence:" not in notes:
+            errors.append(f"slide {index}: source-locator cue missing from speaker notes")
+    return {"check": "placeholder, notes, transition and authored-content readback", "result": "pass" if not errors else "fail",
+            "detail": "; ".join(errors) or "native placeholder idx/type/name retained; title/body/notes/evidence/transition round-tripped"}
 
 
 def check_images(package: DeckPackage, build_report: dict[str, Any]) -> dict[str, Any]:
@@ -262,8 +308,26 @@ def check_images(package: DeckPackage, build_report: dict[str, Any]) -> dict[str
     for item in image_changes:
         if abs(item["source_ratio"] - item["placed_ratio"]) / item["source_ratio"] > 0.01:
             errors.append(f"slide {item.get('slide')}: image ratio changed")
-    return {"check": "image existence and aspect-preserving contain", "result": "pass" if not errors else "fail",
-            "detail": "; ".join(errors) or f"checked {len(image_changes)} inserted images; contain=min(container/image), no stretching"}
+        media_part = item.get("media_part")
+        if media_part not in package.files:
+            errors.append(f"slide {item.get('slide')}: embedded media part missing: {media_part}")
+        elif item.get("source_sha256") and hashlib.sha256(package.files[media_part]).hexdigest() != item["source_sha256"]:
+            errors.append(f"slide {item.get('slide')}: embedded media bytes differ from the supplied source image")
+    if build_report.get("mode") != "edit":
+        expected = {}
+        for item in image_changes:
+            if item.get("embed"):
+                expected.setdefault(item.get("slide"), set()).add(item["embed"])
+        inspection = package.inspect()
+        actual = {record["slide"]: {image.get("embed") for image in record.get("images", []) if image.get("embed")}
+                  for record in inspection.get("slides", [])}
+        for handle, slide, index in build_report.get("assignments", []):
+            if slide is None or slide.get("action") == "preserve":
+                continue
+            if actual.get(index, set()) != expected.get(index, set()):
+                errors.append(f"slide {index}: template/sample pictures do not match the image-specific authored evidence set")
+    return {"check": "image existence, source-byte identity, aspect contain and per-slide provenance", "result": "pass" if not errors else "fail",
+            "detail": "; ".join(errors) or f"checked {len(image_changes)} inserted images; exact source bytes, contain=min(container/image), no unmapped sample pictures"}
 
 
 def check_batch_format(package: DeckPackage, build_report: dict[str, Any], domain: str) -> dict[str, Any]:

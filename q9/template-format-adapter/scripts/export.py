@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual LibreOffice PDF export, pdftoppm page rendering and font checks."""
+"""Actual LibreOffice PDF export, real PDF rasterizer fallback and font checks."""
 from __future__ import annotations
 
 import os
@@ -58,7 +58,7 @@ def font_report(path: Path) -> dict[str, Any]:
 
 
 def export_render(pptx_path: Path, out_dir: Path, expected_pages: int) -> dict[str, Any]:
-    report: dict[str, Any] = {"renderer": "LibreOffice+pdftoppm", "pdf": "", "png": [], "checks": []}
+    report: dict[str, Any] = {"renderer": "LibreOffice PDF + actual PDF rasterizer", "pdf": "", "png": [], "checks": []}
     out_dir.mkdir(parents=True, exist_ok=True)
     pdf_path = out_dir / (pptx_path.stem + ".pdf")
     # Do not let a prior successful render masquerade as this run's output:
@@ -95,16 +95,35 @@ def export_render(pptx_path: Path, out_dir: Path, expected_pages: int) -> dict[s
     report["fonts"] = font_report(pdf_path)
     report["checks"].append({"check": "PDF fonts embedded", "result": "pass" if report["fonts"]["all_embedded"] else "fail",
                              "detail": report["fonts"]["detail"]})
-    renderer = shutil.which("pdftoppm")
-    if not renderer or os.environ.get("DECK_ENGINE_DISABLE_PDFTOPPM") == "1":
-        report["checks"].append({"check": "pdftoppm actual page PNG rendering", "result": "fail",
-                                 "detail": "pdftoppm unavailable or disabled by test hook"})
-        write_json(out_dir / "render_report.json", report)
-        return report
     prefix = out_dir / "page"
-    proc = _run([renderer, "-png", "-r", "110", str(pdf_path), str(prefix)], 120)
-    report["pdftoppm"] = proc
-    generated = sorted(path for path in out_dir.glob("page-*.png") if re.fullmatch(r"page-\d+\.png", path.name))
+    pdftoppm = shutil.which("pdftoppm")
+    pdftocairo = shutil.which("pdftocairo")
+    proc = None
+    if pdftoppm and os.environ.get("DECK_ENGINE_DISABLE_PDFTOPPM") != "1":
+        report["png_renderer"] = "pdftoppm"
+        proc = _run([pdftoppm, "-png", "-r", "110", str(pdf_path), str(prefix)], 120)
+        report["pdftoppm"] = proc
+    elif pdftocairo and os.environ.get("DECK_ENGINE_DISABLE_PDFTOPPM_FALLBACK") != "1":
+        # A real alternative rasterizer, not a placeholder preview.
+        report["png_renderer"] = "pdftocairo"
+        proc = _run([pdftocairo, "-png", "-r", "110", str(pdf_path), str(prefix)], 120)
+        report["pdftocairo"] = proc
+    else:
+        try:
+            import fitz  # type: ignore
+            document = fitz.open(str(pdf_path))
+            for number, page in enumerate(document, 1):
+                page.get_pixmap(matrix=fitz.Matrix(110 / 72, 110 / 72), alpha=False).save(str(out_dir / f"page-{number:02d}.png"))
+            document.close()
+            proc = {"returncode": 0, "stdout": "PyMuPDF rendered actual PDF pages", "stderr": ""}
+            report["png_renderer"] = "pymupdf"
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            report["checks"].append({"check": "actual PDF page PNG rendering", "result": "fail",
+                                     "detail": f"pdftoppm/pdftocairo/PyMuPDF unavailable or disabled: {exc}"})
+            write_json(out_dir / "render_report.json", report)
+            return report
+    generated = sorted((path for path in out_dir.glob("page-*.png") if re.fullmatch(r"page-\d+\.png", path.name)),
+                       key=lambda path: int(re.search(r"-(\d+)\.png$", path.name).group(1)))
     # Normalize to two digits without hiding renderer errors.
     pngs = []
     for index, source in enumerate(generated, 1):
@@ -117,7 +136,7 @@ def export_render(pptx_path: Path, out_dir: Path, expected_pages: int) -> dict[s
             source.rename(target)
         pngs.append(target)
     if proc["returncode"] != 0:
-        report["checks"].append({"check": "pdftoppm actual page PNG rendering", "result": "fail", "detail": proc["stderr"] or proc["stdout"]})
+        report["checks"].append({"check": "actual PDF page PNG rendering", "result": "fail", "detail": proc["stderr"] or proc["stdout"]})
         write_json(out_dir / "render_report.json", report)
         return report
     stats = []

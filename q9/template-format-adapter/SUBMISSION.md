@@ -10,6 +10,6 @@
 
 ## 好效果
 
-本地合成验证使用运行时生成的真实模板和宽图，验证非默认主题继承、标题位置/字号批量一致、placeholder 回读、备注、母版关系、图片源比例与放置比例一致、实际 PDF/逐页 PNG 和字体嵌入。还测试了无 sample slide 模板、错误 idx、缺图片/渲染器、独立解包和无 python-pptx 路径，并人工检查一页最终渲染图。
+第二轮使用本地生成的真实 PPTX 母版/layout、两页合成 PDF 来源和 3:1 宽图，验证非默认主题继承、placeholder idx/type 回读、Evidence/Transition 备注、动态 output_contract、无 auto-fit、图片源字节与放置比例、真实 PDF/逐页 PNG 和字体嵌入。专项合成验收 15/15 通过；原共享回归 24 项中 23 项通过，唯一旧 test_15 仅因不接受当前包已有的 GITHUB_URL.txt 元数据而失败，排除该旧元数据预设的重复对照为 24/24。另测了缺模板、缺 task、错误证据/idx、溢出、渲染禁用、pdftocairo 降级、新鲜解包和基线完整性，并读取四页最终渲染图。
 
-这里只记录本地合成能力证据，没有声称平台对照、分数、排名或正式 attempt。可复核条目及真实限制见 `bohrium/deck-engine/reports/local_validation.json`。
+这里只记录本地合成能力证据，没有声称平台对照、分数、排名或正式 attempt。详细命令、逐项结果和真实限制见本轮 development_report.md。

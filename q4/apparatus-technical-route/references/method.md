@@ -22,7 +22,7 @@ A part has `entity_type:part`, rectangle/rounded geometry and explicit interface
 
 `side` is left/right/top/bottom and `offset` is numeric 0–1 along that side. Interface circles carry the exact interface ID in SVG. A part must touch at least one edge or explicitly carry `standalone:true`; that flag is an Agent/source decision, not automatic orphan suppression.
 
-A step has `entity_type:step` and positive integer `step_no`. When steps are used, numbers must be unique and continuous 1..N. A forward directed `sequence` edge must connect step nodes and increase step number. Use sourced `feedback` for a return rather than reversing or duplicating sequence numbers.
+A step has `entity_type:step` and positive integer `step_no`. When steps are used, numbers must be unique and continuous 1..N. The visible numeric prefix is rendered from `step_no`; a contradictory numeric prefix in the authored label is a blocking `q4_step_label` issue, and an unprefixed label receives the canonical number. A forward directed `sequence` edge must connect step nodes and increase step number. Use sourced `feedback` for a return rather than reversing or duplicating sequence numbers.
 
 ## Pipes and direction
 
@@ -44,7 +44,7 @@ Other supported relations are activation, inhibition, bind, modify, sequence, as
 
 Register `{id,path,sha256}` for each real source. Every title, region, part, step, interface, pipe, annotation, legend and item has a source locator:
 
-- `text_quote`: exact `quote`, optional positive `page`; PDF page text is extracted with `pdftotext` and may be whitespace-normalized only for matching.
+- `text_quote`: exact `quote` plus a positive 1-based `line` for plain text/Markdown, or a positive `page` for PDF. The quote must occur on that declared line/page; PDF page text is extracted with `pdftotext` and may be whitespace-normalized only for matching.
 - `table_cell`: 1-based data `row`, exact CSV `column`, verbatim `value`.
 - `visual_region`: positive `page` and `[x,y,width,height]`; pixels remain Agent-interpreted.
 - `editable_source`: original `element_id` and source path/hash.

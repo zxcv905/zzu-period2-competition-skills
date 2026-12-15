@@ -46,10 +46,10 @@ def validate(root: Path, require_github: bool = False) -> tuple[list[str], list[
             if set(fields) != {"name", "description"} or len(fields) != 2:
                 problems.append(f"frontmatter must contain only name and description; found {fields}")
             name = re.search(r"^name:\s*([^\n]+)$", match.group(1), re.M)
-            if not name or name.group(1).strip() != root.name:
-                problems.append("frontmatter name must equal package directory name")
+            if not name or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name.group(1).strip()):
+                problems.append("frontmatter name must be a stable lowercase slug (the install directory may differ)")
     required = ["runtime.md", "references/method.md", "references/runtime.md", "scripts/run_case.py", "scripts/diagram_engine.py",
-                "scripts/domain.json", "examples/synthetic_case.json", "examples/synthetic_task.md",
+                "scripts/visual_encodings.py", "scripts/svg_edit.py", "scripts/domain.json", "examples/synthetic_case.json", "examples/synthetic_task.md",
                 "examples/synthetic_graph.json", "examples/synthetic_source.md", "examples/EXPECTED.md"]
     for rel in required:
         if not (root / rel).is_file():

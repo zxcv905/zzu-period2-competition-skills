@@ -214,7 +214,7 @@ def ray_boundary(node: dict[str, Any], toward: tuple[float, float]) -> tuple[flo
     ux, uy = dx / length, dy / length
     far = max(w, h, length) * 2.0 + 10.0
     outside = (c[0] + ux * far, c[1] + uy * far)
-    while not shape_contains(node, outside) and far < 1e7:
+    while shape_contains(node, outside) and far < 1e7:
         far *= 2
         outside = (c[0] + ux * far, c[1] + uy * far)
     low, high = 0.0, far
@@ -393,6 +393,11 @@ def normalized_space(text: str) -> str:
     return " ".join(text.split())
 
 
+def normalized_claim(text: str) -> str:
+    """Comparison only; emitted scientific labels and quotes remain verbatim."""
+    return normalized_space(text).casefold()
+
+
 class SourceVerifier:
     def __init__(self, spec: dict[str, Any], case_dir: Path, spec_path: Path):
         self.case_dir = case_dir
@@ -503,6 +508,32 @@ class SourceVerifier:
         self.cache[key] = result
         return result["value"], result["error"]
 
+    def _pdf_page_dimensions(self, source_id: str, path: Path, page: int) -> tuple[tuple[float, float] | None, str | None]:
+        """Return the located PDF page's MediaBox size in PDF points."""
+        key = f"pdf-page-size:{source_id}:{page}"
+        if key in self.cache:
+            cached = self.cache[key]
+            return cached.get("value"), cached.get("error")
+        result: dict[str, Any] = {"value": None, "error": None}
+        executable = shutil.which("pdfinfo")
+        if not executable:
+            result["error"] = "pdfinfo unavailable; PDF visual bbox cannot be certified"
+        else:
+            try:
+                process = subprocess.run([executable, "-f", str(page), "-l", str(page), "-box", str(path)],
+                                         capture_output=True, text=True, timeout=25)
+                match = re.search(rf"^Page\s+{page}\s+size:\s+([0-9.]+)\s+x\s+([0-9.]+)\s+pts\s*$", process.stdout, re.M)
+                if match is None:
+                    match = re.search(r"^Page size:\s+([0-9.]+)\s+x\s+([0-9.]+)\s+pts\s*$", process.stdout, re.M)
+                if process.returncode == 0 and match:
+                    result["value"] = (float(match.group(1)), float(match.group(2)))
+                else:
+                    result["error"] = process.stderr.strip()[-600:] or "pdfinfo did not report the requested page dimensions"
+            except Exception as exc:
+                result["error"] = f"{type(exc).__name__}: {exc}"
+        self.cache[key] = result
+        return result["value"], result["error"]
+
     def _raster_dimensions(self, source_id: str, path: Path, page: int) -> tuple[tuple[int, int, int] | None, str | None]:
         key = f"raster-size:{source_id}:{page}"
         if key in self.cache:
@@ -540,7 +571,6 @@ class SourceVerifier:
             evidence["verification"] = {"result": "fail", "detail": "source locator missing or not an object"}
             return evidence, issues
         source_id = locator.get("source_id")
-        record = next((item for item in self.registry if item == source_id), None)
         if not isinstance(source_id, str) or source_id not in self.registry:
             issues.append(make_issue("unknown_source_id", f"unknown source_id {source_id!r}", element_id))
             evidence["verification"] = {"result": "fail", "detail": "unknown source_id"}
@@ -556,23 +586,46 @@ class SourceVerifier:
         if kind == "text_quote":
             quote = locator.get("quote")
             page = locator.get("page")
+            line = locator.get("line")
+            line_end = locator.get("line_end", line)
+            valid_lines = ((line is None and line_end is None) or
+                           (isinstance(line, int) and not isinstance(line, bool) and line >= 1 and
+                            isinstance(line_end, int) and not isinstance(line_end, bool) and line_end >= line))
             if not isinstance(quote, str) or not quote:
                 issues.append(make_issue("source_quote", "text_quote locator needs a non-empty quote", element_id))
                 evidence["verification"] = {"result": "fail"}
             elif page is not None and (not isinstance(page, int) or isinstance(page, bool) or page < 1):
                 issues.append(make_issue("source_page", "source page must be a positive integer", element_id))
                 evidence["verification"] = {"result": "fail"}
+            elif not valid_lines:
+                issues.append(make_issue("source_line", "text_quote line/line_end must be positive ordered integers", element_id))
+                evidence["verification"] = {"result": "fail"}
             else:
                 text, error = self._text(source_id, registered, page)
-                if text is None:
+                if text is not None and line is not None:
+                    source_lines = text.splitlines(keepends=True)
+                    if line > len(source_lines):
+                        issues.append(make_issue("source_line_missing", f"located line {line} exceeds actual extracted line count {len(source_lines)}", element_id,
+                                                 actual_lines=len(source_lines)))
+                        evidence["verification"] = {"result": "fail", "actual_lines": len(source_lines)}
+                        text = None
+                        error = None
+                    else:
+                        text = "".join(source_lines[line - 1:line_end])
+                        evidence["verification"] = {"located_lines": [line, line_end]}
+                if text is None and error is None and line is not None:
+                    pass  # The concrete missing-line failure above is retained.
+                elif text is None:
                     issues.append(make_issue("source_quote_unverified", error or "quote could not be checked", element_id, "needs_review"))
                     evidence["verification"] = {"result": "needs_review", "detail": error}
                 elif quote in text:
-                    evidence["verification"] = {"result": "pass", "match": "exact"}
+                    prior = evidence.get("verification", {})
+                    evidence["verification"] = {**prior, "result": "pass", "match": "exact"}
                 elif path.suffix.lower() == ".pdf" and normalized_space(quote) in normalized_space(text):
-                    evidence["verification"] = {"result": "pass", "match": "PDF whitespace-normalized; quote preserved verbatim in evidence"}
+                    prior = evidence.get("verification", {})
+                    evidence["verification"] = {**prior, "result": "pass", "match": "PDF whitespace-normalized; quote preserved verbatim in evidence"}
                 else:
-                    issues.append(make_issue("source_quote_mismatch", "quote does not occur in the located source text/page", element_id))
+                    issues.append(make_issue("source_quote_mismatch", "quote does not occur in the located source page/line range", element_id))
                     evidence["verification"] = {"result": "fail", "match": "not_found"}
         elif kind == "table_cell":
             row, column, value = locator.get("row"), locator.get("column"), locator.get("value")
@@ -608,7 +661,19 @@ class SourceVerifier:
                     issues.append(make_issue("source_visual_page_missing", f"visual source page {page} exceeds actual PDF page count {page_count}", element_id, actual_pages=page_count))
                     evidence["verification"] = {"result": "fail", "actual_pages": page_count}
                 else:
-                    evidence["verification"] = {"result": "pass", "actual_pages": page_count, "scope": "source identity and existing PDF page; scientific region interpretation remains with case Agent"}
+                    dimensions, size_error = self._pdf_page_dimensions(source_id, path, page)
+                    if size_error:
+                        issues.append(make_issue("source_visual_bbox_unverified", size_error, element_id, "needs_review"))
+                        evidence["verification"] = {"result": "needs_review", "detail": size_error, "actual_pages": page_count}
+                    elif dimensions and (region[0] + region[2] > dimensions[0] + 0.01 or region[1] + region[3] > dimensions[1] + 0.01):
+                        issues.append(make_issue("source_visual_bbox_missing", f"visual bbox {list(region)} exceeds actual PDF page size {dimensions} points", element_id,
+                                                 actual_dimensions=dimensions, units="PDF points"))
+                        evidence["verification"] = {"result": "fail", "actual_pages": page_count,
+                                                    "actual_dimensions": dimensions, "units": "PDF points"}
+                    else:
+                        evidence["verification"] = {"result": "pass", "actual_pages": page_count,
+                                                    "actual_dimensions": dimensions, "units": "PDF points",
+                                                    "scope": "source identity, existing page and in-bounds PDF region; scientific interpretation remains with case Agent"}
             elif path.suffix.lower() in (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp"):
                 dimensions, error = self._raster_dimensions(source_id, path, page)
                 if error:
@@ -645,6 +710,26 @@ class SourceVerifier:
         else:
             issues.append(make_issue("source_locator_type", "source.type must be text_quote, table_cell, visual_region or editable_source", element_id))
             evidence["verification"] = {"result": "fail"}
+        # A real quote is not evidence for an unrelated label.  Textual element
+        # labels must occur in their own quote (or exactly match a table cell).
+        # Visual/editable locators still require the Agent's semantic inspection.
+        textual_elements = {"node", "region", "title", "annotation", "legend", "legend_item", "edit_operation"}
+        verification = evidence.get("verification", {})
+        if element_type in textual_elements and verification.get("result") == "pass":
+            if kind == "text_quote" and isinstance(locator.get("quote"), str):
+                if normalized_claim(claim) not in normalized_claim(locator["quote"]):
+                    issues.append(make_issue("source_claim_mismatch", "element label does not occur in its own located quote", element_id,
+                                             claim=claim, quote=locator["quote"]))
+                    evidence["verification"] = {**verification, "result": "fail", "claim_match": "not_found"}
+                else:
+                    evidence["verification"] = {**verification, "claim_match": "case/whitespace-normalized label occurs in quote; output remains verbatim"}
+            elif kind == "table_cell" and isinstance(locator.get("value"), str):
+                if normalized_claim(claim) != normalized_claim(locator["value"]):
+                    issues.append(make_issue("source_claim_mismatch", "element label does not exactly match its located table-cell value", element_id,
+                                             claim=claim, value=locator["value"]))
+                    evidence["verification"] = {**verification, "result": "fail", "claim_match": "not_equal"}
+                else:
+                    evidence["verification"] = {**verification, "claim_match": "case/whitespace-normalized exact table-cell label"}
         declared_hash = registered.get("declared_sha256")
         if not isinstance(declared_hash, str) or declared_hash.lower() != registered.get("actual_sha256"):
             issues.append(make_issue("source_hash_mismatch", "element source hash is not verified", element_id))
@@ -1294,7 +1379,7 @@ def render_svg(spec: dict[str, Any], analysis: dict[str, Any], font_family: str)
         if not isinstance(edge, dict) or edge.get("id") not in geometry["edges"] or edge.get("kind") not in RELATIONS:
             continue
         route = geometry["edges"][edge["id"]]
-        out.append(f'<path id={quoteattr(str(edge.get("id")))} d={quoteattr(route["d"])} fill="none" {edge_style(edge)} stroke-linecap="round" stroke-linejoin="round"{edge_markers(edge)} data-src={quoteattr(str(edge.get("src")))} data-dst={quoteattr(str(edge.get("dst")))} data-kind={quoteattr(str(edge.get("kind")))} data-start={quoteattr(fnum(route["start"][0])+","+fnum(route["start"][1]))} data-end={quoteattr(fnum(route["end"][0])+","+fnum(route["end"][1]))}{source_attributes(edge)}/>')
+        out.append(f'<path id={quoteattr(str(edge.get("id")))} d={quoteattr(route["d"])} fill="none" {edge_style(edge)} stroke-linecap="round" stroke-linejoin="round"{edge_markers(edge)} data-src={quoteattr(str(edge.get("src")))} data-dst={quoteattr(str(edge.get("dst")))} data-kind={quoteattr(str(edge.get("kind")))} data-direction={quoteattr(str(edge.get("direction")))} data-start={quoteattr(fnum(route["start"][0])+","+fnum(route["start"][1]))} data-end={quoteattr(fnum(route["end"][0])+","+fnum(route["end"][1]))}{source_attributes(edge)}/>')
     out.append('</g>')
     out.append('<g id="layer-labels" inkscape:groupmode="layer" inkscape:label="labels">')
     title_record = text_map.get(("title", str(title.get("id"))))

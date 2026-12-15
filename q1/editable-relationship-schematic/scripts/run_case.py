@@ -27,8 +27,9 @@ from pathlib import Path
 from typing import Any
 
 from diagram_engine import (
-    SCHEMA_VERSION, analyze_spec, make_issue, render_svg, sha256_file,
+    SCHEMA_VERSION, analyze_spec, edge_markers, make_issue, render_svg, sha256_file,
 )
+from svg_edit import apply_edit_plan
 
 FIXED_LIST_FIELDS = ("evidence", "verification", "change_log", "missing_information", "uncertainty", "sources", "issues")
 
@@ -148,6 +149,7 @@ def contract_value(key: str, prototype: Any, canonical: dict[str, Any], context:
         "issues": canonical.get("issues", []), "title": graph.get("title", {}).get("text") if isinstance(graph.get("title"), dict) else None,
         "graph": graph, "graphspec": graph, "layoutcheck": analysis, "domainchecks": analysis.get("domain_checks", []),
         "legendencoding": analysis.get("geometry", {}).get("legend"),
+        "editplan": context.get("edit_spec"), "editaudit": context.get("edit_audit"),
     }
     if normalized not in values:
         return None, False
@@ -156,6 +158,10 @@ def contract_value(key: str, prototype: Any, canonical: dict[str, Any], context:
     if kind == "string" and value is not None and not isinstance(value, str):
         if normalized in ("graph", "graphspec") and graph:
             value = "graph.json"
+        elif normalized == "editplan" and context.get("edit_spec"):
+            value = "edit_plan.json"
+        elif normalized == "editaudit" and context.get("edit_audit"):
+            value = "edit_audit.json"
         elif normalized == "layoutcheck" and analysis:
             value = "layout_check.json"
         else:
@@ -328,7 +334,7 @@ def inspect_png(png_path: Path, canvas: tuple[float, float], dpi: int) -> list[d
         tolerances = [max(4, int(math.ceil(value * 0.002))) for value in expected]
         dimensions_ok = abs(width - expected[0]) <= tolerances[0] and abs(height - expected[1]) <= tolerances[1]
         ratio_ok = width > 0 and height > 0 and abs((width / height) - (canvas[0] / canvas[1])) <= 0.003
-        passed = magic_ok and len(raw) > 500 and dimensions_ok and ratio_ok
+        passed = magic_ok and len(raw) >= 1024 and dimensions_ok and ratio_ok
         checks = [{"check": "PNG magic, non-empty payload and dimensions", "result": "pass" if passed else "fail",
                    "width": width, "height": height, "expected_at_dpi": list(expected), "dimension_tolerances_px": tolerances,
                    "dpi": dpi, "bytes": len(raw), "aspect_ratio_ok": ratio_ok,
@@ -351,22 +357,49 @@ def inspect_png(png_path: Path, canvas: tuple[float, float], dpi: int) -> list[d
         return [{"check": "PNG magic, non-empty payload and dimensions", "result": "fail", "detail": f"{type(exc).__name__}: {exc}"}]
 
 
-def export_artifacts(svg_path: Path, out: Path, base: str, canvas: tuple[float, float], dpi: int) -> tuple[list[str], list[dict[str, Any]], dict[str, Any] | None]:
+def remove_output_files(out: Path, names: list[str]) -> list[str]:
+    """Remove only designated regular files/symlinks from this case's output."""
+    removed: list[str] = []
+    for name in names:
+        candidate = out / name
+        if candidate.is_file() or candidate.is_symlink():
+            candidate.unlink()
+            removed.append(name)
+    return removed
+
+
+def export_artifacts(svg_path: Path, out: Path, base: str, canvas: tuple[float, float], dpi: int,
+                     prior_removed: list[str] | None = None) -> tuple[list[str], list[dict[str, Any]], dict[str, Any] | None]:
     pdf_path, png_path = out / f"{base}.pdf", out / f"{base}.png"
     checks: list[dict[str, Any]] = []
     exports: list[str] = []
     gray: dict[str, Any] | None = None
+    # An output directory may be reused.  Never let a previous valid PDF/PNG
+    # satisfy a renderer that merely exits 0 without producing current output.
+    stale_names = [pdf_path.name, png_path.name]
+    if base == "graphical_abstract":
+        stale_names.append("preview_gray.png")
+    removed_stale = list(dict.fromkeys(prior_removed or []))
+    for name in remove_output_files(out, stale_names):
+        if name not in removed_stale:
+            removed_stale.append(name)
+    checks.append({"check": "preexisting exports cannot satisfy current render", "result": "pass",
+                   "removed": removed_stale})
     if os.environ.get("DIAGRAM_DISABLE_EXPORT") == "1":
         return [], [{"check": "real PDF/PNG renderer availability", "result": "needs_review",
-                     "detail": "no PDF renderer available (or explicitly disabled for synthetic fallback validation); editable SVG remains valid"}], None
+                     "detail": "no PDF renderer available (or explicitly disabled for synthetic fallback validation); editable SVG remains valid"},
+                    *checks], None
     attempts: list[dict[str, Any]] = []
     rendered_pdf = False
+    pdf_renderer: str | None = None
     if shutil.which("libreoffice"):
         with tempfile.TemporaryDirectory(prefix="source-diagram-lo-") as profile:
             attempt = run_command(["libreoffice", f"-env:UserInstallation={Path(profile).as_uri()}", "--headless",
                                    "--convert-to", "pdf", "--outdir", str(out), str(svg_path)], 85)
             attempts.append({"renderer": "libreoffice", **attempt})
             rendered_pdf = attempt["returncode"] == 0 and pdf_path.is_file() and pdf_path.read_bytes()[:5] == b"%PDF-"
+            if rendered_pdf:
+                pdf_renderer = "libreoffice"
     else:
         attempts.append({"renderer": "libreoffice", "returncode": None, "detail": "executable unavailable"})
     if not rendered_pdf:
@@ -374,11 +407,13 @@ def export_artifacts(svg_path: Path, out: Path, base: str, canvas: tuple[float, 
             import cairosvg  # type: ignore
             cairosvg.svg2pdf(url=str(svg_path), write_to=str(pdf_path), dpi=dpi)
             rendered_pdf = pdf_path.is_file() and pdf_path.read_bytes()[:5] == b"%PDF-"
+            if rendered_pdf:
+                pdf_renderer = "cairosvg"
             attempts.append({"renderer": "cairosvg", "returncode": 0 if rendered_pdf else 1, "detail": "optional Python backend"})
         except Exception as exc:
             attempts.append({"renderer": "cairosvg", "returncode": None, "detail": f"{type(exc).__name__}: {exc}"})
     if rendered_pdf:
-        checks.append({"check": "editable SVG to real PDF export", "result": "pass", "renderer": "libreoffice" if attempts[0]["returncode"] == 0 else "cairosvg",
+        checks.append({"check": "editable SVG to real PDF export", "result": "pass", "renderer": pdf_renderer,
                        "attempts": attempts})
         checks.extend(inspect_pdf(pdf_path))
         exports.append(pdf_path.name)
@@ -414,7 +449,7 @@ def export_artifacts(svg_path: Path, out: Path, base: str, canvas: tuple[float, 
                 gray_path = out / "preview_gray.png"
                 with Image.open(png_path) as image:
                     image.convert("L").save(gray_path)
-                if gray_path.is_file() and gray_path.stat().st_size > 500:
+                if gray_path.is_file() and gray_path.stat().st_size >= 1024:
                     gray = {"preview_gray": gray_path.name}
                     exports.append(gray_path.name)
                     checks.append({"check": "Q5 grayscale preview generated", "result": "pass", "file": gray_path.name,
@@ -472,34 +507,76 @@ def inspect_svg(svg_path: Path, spec: dict[str, Any], analysis: dict[str, Any]) 
         expected_layers = {"layer-regions", "layer-nodes", "layer-edges", "layer-labels", "layer-legend"}
         actual_layers = {element.attrib.get("id") for element in root.findall("s:g", ns)}
         layers_ok = expected_layers <= actual_layers
+        images = list(root.iter("{http://www.w3.org/2000/svg}image"))
         text_ids = {element.attrib.get("id"): element for element in root.iter("{http://www.w3.org/2000/svg}text")}
-        text_ok = True
-        text_details = []
+        expected_texts: list[tuple[str, str, str]] = []
+        title = spec.get("title")
+        if isinstance(title, dict):
+            expected_texts.append(("title", str(title.get("id")), str(title.get("text", ""))))
+        for region in spec.get("regions", []):
+            if isinstance(region, dict):
+                rid = str(region.get("id"))
+                expected_texts.append(("region", "text:" + rid, str(region.get("label", ""))))
         for node in spec.get("nodes", []):
-            if not isinstance(node, dict):
-                continue
-            nid = str(node.get("id"))
-            element = text_ids.get("text:" + nid)
-            value = "" if element is None else "".join(element.itertext())
-            expected = str(node.get("label", "")).replace("\n", "")
-            if element is None or value != expected:
+            if isinstance(node, dict):
+                nid = str(node.get("id"))
+                expected_texts.append(("node", "text:" + nid, str(node.get("label", ""))))
+        for edge in spec.get("edges", []):
+            if isinstance(edge, dict) and isinstance(edge.get("label"), str):
+                eid = str(edge.get("id"))
+                expected_texts.append(("edge", "text:" + eid, str(edge.get("label"))))
+        for annotation in spec.get("annotations", []):
+            if isinstance(annotation, dict):
+                aid = str(annotation.get("id"))
+                expected_texts.append(("annotation", aid, str(annotation.get("text", ""))))
+        legend = spec.get("legend")
+        if isinstance(legend, dict):
+            lid = str(legend.get("id"))
+            expected_texts.append(("legend_title", "text:" + lid, str(legend.get("title", "Legend"))))
+            for item in legend.get("items", []) if isinstance(legend.get("items"), list) else []:
+                if isinstance(item, dict):
+                    iid = str(item.get("id"))
+                    expected_texts.append(("legend_item", "text:" + iid, str(item.get("label", ""))))
+        text_ok = True
+        text_details: list[dict[str, Any]] = []
+        for kind, text_id, expected in expected_texts:
+            element = text_ids.get(text_id)
+            actual = "" if element is None else "".join(element.itertext())
+            tspans = [] if element is None else element.findall("s:tspan", ns)
+            actual_lines = ["".join(tspan.itertext()) for tspan in tspans]
+            expected_lines = expected.split("\n")
+            if element is None or actual != expected.replace("\n", "") or actual_lines != expected_lines:
                 text_ok = False
-                text_details.append({"node": nid, "expected": expected, "actual": value})
+                text_details.append({"kind": kind, "text_id": text_id, "expected_lines": expected_lines,
+                                     "actual": actual, "actual_tspans": actual_lines})
         path_ok = True
         path_details = []
+        relation_ok = True
+        relation_details: list[dict[str, Any]] = []
         paths = {element.attrib.get("id"): element for element in root.iter("{http://www.w3.org/2000/svg}path")}
+        edge_by_id = {str(edge.get("id")): edge for edge in spec.get("edges", []) if isinstance(edge, dict)}
         for eid, geometry in analysis.get("geometry", {}).get("edges", {}).items():
             element = paths.get(eid)
             actual = element.attrib.get("d") if element is not None else None
             if actual != geometry["d"]:
                 path_ok = False
                 path_details.append({"edge": eid, "expected": geometry["d"], "actual": actual})
+            edge = edge_by_id.get(eid, {})
+            expected_attrs = {"data-src": str(edge.get("src")), "data-dst": str(edge.get("dst")),
+                              "data-kind": str(edge.get("kind")), "data-direction": str(edge.get("direction"))}
+            expected_attrs.update(dict(re.findall(r"(marker-(?:start|end))=\"([^\"]+)\"", edge_markers(edge))))
+            actual_attrs = ({key: element.attrib.get(key) for key in expected_attrs} if element is not None else {})
+            if actual_attrs != expected_attrs:
+                relation_ok = False
+                relation_details.append({"edge": eid, "expected": expected_attrs, "actual": actual_attrs})
         return [
-            {"check": "editable SVG XML, unique IDs and five semantic layers", "result": "pass" if not duplicates and layers_ok else "fail",
-             "duplicate_ids": duplicates, "layers": sorted(value for value in actual_layers if value)},
-            {"check": "SVG node labels remain unsplit editable text/tspans", "result": "pass" if text_ok else "fail",
-             "editable_text_elements": len(text_ids), "issues": text_details},
+            {"check": "editable SVG XML, unique IDs and five semantic layers", "result": "pass" if not duplicates and layers_ok and not images else "fail",
+             "duplicate_ids": duplicates, "layers": sorted(value for value in actual_layers if value), "raster_image_elements": len(images)},
+            {"check": "all SVG labels remain unsplit editable text/whole-line tspans", "result": "pass" if text_ok else "fail",
+             "editable_text_elements": len(text_ids), "checked_labels": len(expected_texts), "issues": text_details},
             {"check": "SVG path d coordinates equal verified edge geometry", "result": "pass" if path_ok else "fail", "issues": path_details},
+            {"check": "SVG source-to-target direction and relation terminal markers match graph", "result": "pass" if relation_ok else "fail",
+             "checked_edges": len(analysis.get("geometry", {}).get("edges", {})), "issues": relation_details},
         ]
     except Exception as exc:
         return [{"check": "editable SVG XML parse", "result": "fail", "detail": f"{type(exc).__name__}: {exc}"}]
@@ -532,10 +609,88 @@ def load_case(path: Path) -> dict[str, Any]:
     return case
 
 
+def run_edit_mode(args: argparse.Namespace, case: dict[str, Any], case_path: Path, task: str,
+                  out: Path, config: dict[str, Any], result: dict[str, Any],
+                  context: dict[str, Any], base: str) -> int:
+    """Run the conservative existing-SVG branch after common case/task parsing."""
+    plan_path = Path(args.edit_spec).resolve()
+    if not plan_path.is_file():
+        raise CaseFailure(f"edit spec does not exist: {args.edit_spec}")
+    plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(plan, dict):
+        raise CaseFailure("edit spec root must be a JSON object")
+    context["edit_spec"] = plan
+    context["input_loaded"] = True
+    write_json(out / "edit_plan.json", plan)
+    result["parse"] = {"status": "ok", "notes": [f"loaded case.json, task.md and Agent-authored source-preserving edit spec {plan_path.name}"]}
+    result["change_log"] = [{"file": "edit_plan.json", "change": "copied canonical Agent-authored edit plan without semantic inference",
+                             "reason": f"schema={plan.get('schema_version')}; domain={plan.get('domain')}"}]
+    save_results(out, case, result, context)
+    applied = apply_edit_plan(plan, case_path.parent, plan_path, out)
+    result["sources"] = applied.get("sources", [])
+    result["evidence"] = applied.get("evidence", [])
+    result["verification"] = applied.get("checks", [])
+    result["issues"] = copy.deepcopy(applied.get("issues", []))
+    context["edit_audit"] = applied.get("audit", {})
+    write_json(out / "edit_audit.json", context["edit_audit"])
+    result["uncertainty"] = [{"issue": "Source-preserving XML comparison and literal evidence matching do not certify scientific meaning.",
+                              "action": "The case Agent must inspect the original and edited previews and confirm the requested scientific text change and all unchanged relations."}]
+    if not applied.get("svg_written"):
+        result["case_status"] = "blocked"
+        result["missing_information"].append({"field": "figure.svg", "reason": "no edited SVG was produced because an edit/source precondition blocked mutation; see issues and edit_audit.json"})
+        result["parse"]["notes"].append("case_status=blocked; input parsing succeeded but edit validation did not permit mutation")
+        save_results(out, case, result, context)
+        print(json.dumps({"status": "blocked", "case_id": result.get("case_id"), "mode": "source_preserving_edit",
+                          "issues": len(result["issues"]), "result": str(out / "result.json")}, ensure_ascii=False))
+        return 2
+    svg_path = out / f"{base}.svg"
+    result["artifact"]["editable_source"] = svg_path.name
+    for operation in context["edit_audit"].get("operations", []):
+        result["change_log"].append({"file": svg_path.name, "change": f"replaced exact text at original element {operation['target_element_id']!r}",
+                                     "reason": f"source-bound operation {operation['id']}; old-text precondition and non-target DOM preservation checked"})
+    save_results(out, case, result, context)
+    dpi_spec = {"canvas": {"dpi": plan.get("dpi", config.get("default_dpi", 200))}}
+    dpi, dpi_issues = parse_dpi(task, dpi_spec, config, args.dpi)
+    result["issues"].extend(dpi_issues)
+    hard_failures = [item for item in result["issues"] if item.get("severity") in ("fail", "needs_review")]
+    if hard_failures:
+        result["verification"].append({"check": "PDF/PNG exports deferred until edit validation passes", "result": "needs_review",
+                                       "blocking_issue_count": len(hard_failures)})
+    else:
+        canvas = applied.get("canvas")
+        if not isinstance(canvas, tuple) or len(canvas) != 2:
+            raise CaseFailure("validated edit did not provide a numeric SVG canvas")
+        exports, export_checks, _ = export_artifacts(svg_path, out, base, (float(canvas[0]), float(canvas[1])), dpi,
+                                                       context.get("preexisting_artifacts_removed"))
+        result["artifact"]["exports"] = exports
+        result["artifact"]["preview"] = f"{base}.png" if f"{base}.png" in exports else f"{base}.pdf" if f"{base}.pdf" in exports else None
+        result["verification"].extend(export_checks)
+        for check in export_checks:
+            if check["result"] in ("fail", "needs_review"):
+                result["issues"].append(make_issue("export_review", check["check"], check.get("file"), check["result"],
+                                                    detail={key: value for key, value in check.items() if key not in ("check", "result")}))
+        result["change_log"].append({"file": f"{base}.pdf/{base}.png", "change": "exported only the newly edited SVG and inspected real outputs",
+                                     "reason": f"raster DPI={dpi}; verified exports={exports}"})
+    _, missing = save_results(out, case, result, context)
+    blocking = [item for item in result["issues"] if item.get("severity") in ("fail", "needs_review")]
+    blocking_checks = [item for item in result["verification"] if item.get("result") in ("fail", "needs_review")]
+    preview_name = str(result["artifact"].get("preview") or "")
+    has_real_preview = bool(preview_name.endswith(".png") and (out / preview_name).is_file())
+    complete = not missing and not blocking and not blocking_checks and has_real_preview and result["parse"]["status"] == "ok"
+    result["case_status"] = "complete" if complete else "incomplete"
+    result["parse"]["notes"].append(f"case_status={result['case_status']}; blocking_issues={len(blocking)}; blocking_checks={len(blocking_checks)}; unresolved_contract_fields={len(missing)}")
+    save_results(out, case, result, context)
+    print(json.dumps({"status": result["case_status"], "case_id": result.get("case_id"), "mode": "source_preserving_edit",
+                      "operations": len(context["edit_audit"].get("operations", [])), "exports": result["artifact"]["exports"],
+                      "issues": len(blocking), "missing_contract_fields": len(missing), "result": str(out / "result.json")}, ensure_ascii=False))
+    return 0 if complete else 3
+
+
 def run(args: argparse.Namespace) -> int:
     case_path = Path(args.case).resolve()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    startup_removed = remove_output_files(out, ["figure.svg", "figure.pdf", "figure.png", "original.svg"])
     try:
         case = load_case(case_path)
     except Exception as exc:
@@ -551,7 +706,8 @@ def run(args: argparse.Namespace) -> int:
     graph: dict[str, Any] = {}
     analysis: dict[str, Any] = {}
     base = "figure"
-    context: dict[str, Any] = {"graph": graph, "analysis": analysis, "base": base}
+    context: dict[str, Any] = {"graph": graph, "analysis": analysis, "base": base,
+                               "preexisting_artifacts_removed": startup_removed}
     save_results(out, case, result, context)  # honest partial before any substantial work
     script_dir = Path(__file__).resolve().parent
     try:
@@ -562,6 +718,8 @@ def run(args: argparse.Namespace) -> int:
         except Exception as exc:
             raise CaseFailure(f"domain configuration cannot be loaded: {exc}") from exc
         base = str(config.get("artifact_base", "figure"))
+        if base != "figure":
+            startup_removed.extend(name for name in remove_output_files(out, [f"{base}.svg", f"{base}.pdf", f"{base}.png"]) if name not in startup_removed)
         context["base"] = base
         if case_id in (None, ""):
             raise CaseFailure("case_id is missing")
@@ -571,8 +729,10 @@ def run(args: argparse.Namespace) -> int:
         task = task_path.read_text(encoding="utf-8-sig")
         if not task.strip():
             raise CaseFailure("task.md is empty")
-        if not args.spec:
-            raise CaseFailure("--spec is required: the case Agent must write a source-constrained graph spec in /app/work; no graph was inferred")
+        if bool(args.spec) == bool(args.edit_spec):
+            raise CaseFailure("exactly one of --spec or --edit-spec is required: the case Agent must supply source-bound semantics; no graph or edit was inferred")
+        if args.edit_spec:
+            return run_edit_mode(args, case, case_path, task, out, config, result, context, base)
         spec_path = Path(args.spec).resolve()
         if not spec_path.is_file():
             raise CaseFailure(f"graph spec does not exist: {args.spec}")
@@ -580,6 +740,7 @@ def run(args: argparse.Namespace) -> int:
         if not isinstance(graph, dict):
             raise CaseFailure("graph spec root must be a JSON object")
         context["graph"] = graph
+        context["input_loaded"] = True
         write_json(out / "graph.json", graph)
         if not graph.get("sources"):
             result["missing_information"].append({"field": "graph.sources", "reason": "source registry with paths and SHA-256 hashes is required"})
@@ -632,7 +793,8 @@ def run(args: argparse.Namespace) -> int:
                                                 blocking_issue_count=len(hard_failures)))
         else:
             canvas = graph.get("canvas", {})
-            exports, export_checks, gray = export_artifacts(svg_path, out, base, (float(canvas.get("width")), float(canvas.get("height"))), dpi)
+            exports, export_checks, gray = export_artifacts(svg_path, out, base, (float(canvas.get("width")), float(canvas.get("height"))), dpi,
+                                                             context.get("preexisting_artifacts_removed"))
             result["artifact"]["exports"] = exports
             result["artifact"]["preview"] = f"{base}.png" if f"{base}.png" in exports else f"{base}.pdf" if f"{base}.pdf" in exports else None
             if gray:
@@ -660,7 +822,7 @@ def run(args: argparse.Namespace) -> int:
         return 0 if complete else 3
     except Exception as exc:
         result["parse"] = dict(result.get("parse", {"status": "partial", "notes": []}))
-        result["parse"]["status"] = "partial" if graph else "failed"
+        result["parse"]["status"] = "partial" if graph or context.get("input_loaded") else "failed"
         result["parse"].setdefault("notes", []).append(f"{type(exc).__name__}: {exc}")
         svg_exists = (out / f"{base}.svg").is_file()
         has_partial = bool(svg_exists or result.get("evidence") or result.get("artifact", {}).get("exports"))
@@ -683,7 +845,8 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--case", required=True, help="case.json for exactly one case")
     command.add_argument("--task", help="task.md; defaults to case.json sibling")
     command.add_argument("--out", required=True, help="output directory for this one case")
-    command.add_argument("--spec", help="required Agent-authored source-constrained graph JSON in /app/work")
+    command.add_argument("--spec", help="Agent-authored source-constrained graph JSON in /app/work; mutually exclusive with --edit-spec")
+    command.add_argument("--edit-spec", help="Agent-authored source-preserving SVG text-edit JSON in /app/work; mutually exclusive with --spec")
     command.add_argument("--font", help="requested installed font family; substitution is reported and needs review")
     command.add_argument("--dpi", type=int, help="raster DPI, 50-1200; task conflict is an error")
     return command

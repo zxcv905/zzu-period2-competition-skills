@@ -13,13 +13,28 @@ ALLOWED = {".md", ".json", ".csv", ".txt", ".py", ".sh"}
 MAX_FILES = 50
 MAX_SINGLE = 500 * 1024
 MAX_TOTAL = 2 * 1024 * 1024
+SECRET_RE = re.compile(
+    r"(?:-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    r"|\bgh[pousr]_[A-Za-z0-9]{30,}\b"
+    r"|(?i:\b(?:api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:=]\s*['\"][^'\"\r\n]{8,}))",
+)
 
 
 def main() -> None:
     errors = []
     files = []
     for base, directories, names in os.walk(ROOT):
-        directories[:] = [name for name in directories if name != ".git"]
+        kept = []
+        for name in directories:
+            path = Path(base) / name
+            if path.is_symlink():
+                errors.append(f"symlink forbidden: {path.relative_to(ROOT)}")
+            elif name in ("__pycache__", ".pytest_cache", ".mypy_cache"):
+                errors.append(f"cache directory forbidden: {path.relative_to(ROOT)}")
+            elif name != ".git":
+                kept.append(name)
+        directories[:] = kept
         for name in names:
             path = Path(base) / name
             files.append(path)
@@ -36,7 +51,9 @@ def main() -> None:
             if data.startswith(b"\xef\xbb\xbf") or b"\r" in data:
                 errors.append(f"BOM/CR forbidden: {path.relative_to(ROOT)}")
             try:
-                data.decode("utf-8")
+                text = data.decode("utf-8")
+                if SECRET_RE.search(text):
+                    errors.append(f"high-risk credential pattern: {path.relative_to(ROOT)}")
             except UnicodeDecodeError:
                 errors.append(f"not UTF-8: {path.relative_to(ROOT)}")
     if len(files) > MAX_FILES:

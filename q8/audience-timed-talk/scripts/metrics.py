@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -28,7 +29,7 @@ except ImportError:  # pragma: no cover
 
 @lru_cache(maxsize=32)
 def discover_font(family: str = "Liberation Sans") -> tuple[str | None, str]:
-    """Return an actual local font file and discovery method, without network."""
+    """Return an actual local font file and disclose fontconfig substitution."""
     candidates = []
     requested = os.environ.get("DECK_ENGINE_FONT", family)
     for name in (requested, "Liberation Sans", "DejaVu Sans", "Noto Sans CJK SC", "Arial"):
@@ -39,16 +40,22 @@ def discover_font(family: str = "Liberation Sans") -> tuple[str | None, str]:
         if shutil.which("fc-match"):
             try:
                 proc = subprocess.run(
-                    ["fc-match", "-f", "%{file}", name], stdout=subprocess.PIPE,
+                    ["fc-match", "-f", "%{file}\n%{family}", name], stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, check=False, timeout=5, text=True,
                 )
-                if proc.returncode == 0 and proc.stdout.strip() and Path(proc.stdout.strip()).is_file():
-                    candidates.append((proc.stdout.strip(), name))
+                lines = proc.stdout.strip().splitlines()
+                if proc.returncode == 0 and lines and Path(lines[0]).is_file():
+                    actual_family = lines[1] if len(lines) > 1 else name
+                    candidates.append((lines[0], name, actual_family))
             except (OSError, subprocess.TimeoutExpired):
                 pass
     if candidates:
-        actual, matched = candidates[0]
-        method = "fc-match" if matched == requested else f"substitute:{matched}"
+        actual, matched, actual_family = candidates[0]
+        normalize = lambda value: re.sub(r"[^a-z0-9]", "", value.casefold())
+        requested_names = {normalize(part) for part in requested.split(",") if part.strip()}
+        actual_names = {normalize(part) for part in actual_family.split(",") if part.strip()}
+        exact = matched == requested and bool(requested_names.intersection(actual_names))
+        method = "fc-match" if exact else f"substitute:{requested}->{actual_family}"
         return actual, method
     return None, "character_metrics_fallback"
 

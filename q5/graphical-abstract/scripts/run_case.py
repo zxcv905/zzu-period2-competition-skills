@@ -31,6 +31,19 @@ from diagram_engine import (
 )
 
 FIXED_LIST_FIELDS = ("evidence", "verification", "change_log", "missing_information", "uncertainty", "sources", "issues")
+GENERATED_OUTPUTS = (
+    "graphical_abstract.svg", "graphical_abstract.pdf", "graphical_abstract.png", "preview_gray.png",
+    "graph.json", "panels.json", "encodings.json", "layout_check.json", "result.json", "run_state.json",
+    "result.json.tmp", "run_state.json.tmp",
+)
+
+
+def clean_generated_outputs(out: Path) -> None:
+    """Remove only this runner's known files; never clear a user output directory."""
+    for name in GENERATED_OUTPUTS:
+        path = out / name
+        if path.is_file() or path.is_symlink():
+            path.unlink()
 
 
 class CaseFailure(Exception):
@@ -78,8 +91,10 @@ def contract_description(case: dict[str, Any]) -> tuple[dict[str, Any], str | No
         return contract_description({"output_contract": fields_value})
     if isinstance(contract.get("required"), list) and set(contract) <= {"required", "description", "version", "type"}:
         return {str(key): "" for key in contract["required"]}, None
-    metadata = {"description", "version", "type", "required"}
-    return {key: value for key, value in contract.items() if key not in metadata}, None
+    # A plain object is an explicit field map.  Names such as ``type`` and
+    # ``description`` are legal user fields here; only the JSON-Schema container
+    # branches above may interpret them as metadata.
+    return dict(contract), None
 
 
 def expected_kind(prototype: Any) -> str | None:
@@ -147,6 +162,10 @@ def contract_value(key: str, prototype: Any, canonical: dict[str, Any], context:
         "missinginformation": canonical.get("missing_information", []), "uncertainty": canonical.get("uncertainty", []),
         "issues": canonical.get("issues", []), "title": graph.get("title", {}).get("text") if isinstance(graph.get("title"), dict) else None,
         "graph": graph, "graphspec": graph, "layoutcheck": analysis, "domainchecks": analysis.get("domain_checks", []),
+        "panels": sorted((region for region in (graph.get("regions", []) if isinstance(graph.get("regions", []), list) else [])
+                          if isinstance(region, dict) and region.get("panel_role")),
+                         key=lambda region: region.get("reading_order", 99)),
+        "encodings": analysis.get("geometry", {}).get("legend", {}).get("mappings", []) if analysis.get("geometry", {}).get("legend") else [],
         "legendencoding": analysis.get("geometry", {}).get("legend"),
     }
     if normalized not in values:
@@ -405,22 +424,35 @@ def export_artifacts(svg_path: Path, out: Path, base: str, canvas: tuple[float, 
             raster_attempts.append({"renderer": "cairosvg", "returncode": None, "detail": f"{type(exc).__name__}: {exc}"})
     if rendered_png:
         checks.append({"check": "real PNG raster export", "result": "pass", "attempts": raster_attempts, "dpi": dpi})
-        checks.extend(inspect_png(png_path, canvas, dpi))
-        if all(item["result"] == "pass" for item in checks[-2:]) or png_path.name not in exports:
+        png_checks = inspect_png(png_path, canvas, dpi)
+        checks.extend(png_checks)
+        png_ok = bool(png_checks) and all(item["result"] == "pass" for item in png_checks)
+        # A failed/deferred pixel audit may leave a debugging PNG on disk, but it
+        # must never enter the verified export allowlist.
+        if png_ok:
             exports.append(png_path.name)
-        if base == "graphical_abstract":
+        if png_ok and base == "graphical_abstract":
             try:
                 from PIL import Image  # type: ignore
                 gray_path = out / "preview_gray.png"
                 with Image.open(png_path) as image:
+                    expected_size = image.size
                     image.convert("L").save(gray_path)
-                if gray_path.is_file() and gray_path.stat().st_size > 500:
+                with Image.open(gray_path) as decoded:
+                    decoded.load()
+                    extrema = decoded.getextrema()
+                    gray_ok = (decoded.mode == "L" and decoded.size == expected_size and
+                               isinstance(extrema, tuple) and len(extrema) == 2 and extrema[0] != extrema[1] and
+                               gray_path.stat().st_size > 500)
+                    gray_detail = {"mode": decoded.mode, "size": list(decoded.size), "extrema": list(extrema)}
+                checks.append({"check": "Q5 grayscale preview decoded", "result": "pass" if gray_ok else "fail",
+                               "file": gray_path.name, **gray_detail,
+                               "scope": "decoded single-channel non-blank preview; category contrast is checked separately"})
+                if gray_ok:
                     gray = {"preview_gray": gray_path.name}
                     exports.append(gray_path.name)
-                    checks.append({"check": "Q5 grayscale preview generated", "result": "pass", "file": gray_path.name,
-                                   "scope": "real grayscale preview, not an automatic scientific contrast certification"})
             except Exception as exc:
-                checks.append({"check": "Q5 grayscale preview generated", "result": "needs_review", "detail": f"{type(exc).__name__}: {exc}"})
+                checks.append({"check": "Q5 grayscale preview decoded", "result": "needs_review", "detail": f"{type(exc).__name__}: {exc}"})
     else:
         checks.append({"check": "real PNG raster export", "result": "needs_review", "attempts": raster_attempts,
                        "detail": "PDF exists but no verified PNG renderer succeeded"})
@@ -458,6 +490,7 @@ def verification_for_analysis(analysis: dict[str, Any]) -> list[dict[str, Any]]:
          "mappings": analysis.get("geometry", {}).get("legend", {}).get("mappings", []) if analysis.get("geometry", {}).get("legend") else []},
     ]
     checks.extend(analysis.get("domain_checks", []))
+    checks.extend(analysis.get("numeric_checks", []))
     checks.append({"check": "scientific semantic scope", "result": "info",
                    "detail": "No relation was inferred from labels and no statistic was calculated. Entity truth, biological/apparatus semantics and panel conclusions remain the case Agent's source-based judgments; mechanical pass is not an LLM scientific judgment."})
     return checks
@@ -494,13 +527,55 @@ def inspect_svg(svg_path: Path, spec: dict[str, Any], analysis: dict[str, Any]) 
             if actual != geometry["d"]:
                 path_ok = False
                 path_details.append({"edge": eid, "expected": geometry["d"], "actual": actual})
-        return [
+        checks = [
             {"check": "editable SVG XML, unique IDs and five semantic layers", "result": "pass" if not duplicates and layers_ok else "fail",
              "duplicate_ids": duplicates, "layers": sorted(value for value in actual_layers if value)},
             {"check": "SVG node labels remain unsplit editable text/tspans", "result": "pass" if text_ok else "fail",
              "editable_text_elements": len(text_ids), "issues": text_details},
             {"check": "SVG path d coordinates equal verified edge geometry", "result": "pass" if path_ok else "fail", "issues": path_details},
         ]
+        if spec.get("domain") == "q5":
+            q5_issues: list[dict[str, Any]] = []
+            group_map = {element.attrib.get("id"): element for element in root.iter("{http://www.w3.org/2000/svg}g")}
+            node_parents = {str(node.get("id")): node.get("parent") for node in spec.get("nodes", []) if isinstance(node, dict)}
+            panel_roles = {str(region.get("id")): region.get("panel_role") for region in spec.get("regions", [])
+                           if isinstance(region, dict) and region.get("panel_role")}
+            role_order = {"problem": 1, "method": 2, "result": 3, "conclusion": 4}
+            badge_values: list[str] = []
+            for region in spec.get("regions", []):
+                if not isinstance(region, dict) or not region.get("panel_role"):
+                    continue
+                rid = str(region.get("id"))
+                badge = group_map.get("reading-order:" + rid)
+                values = [] if badge is None else ["".join(element.itertext()) for element in badge.iter("{http://www.w3.org/2000/svg}text")]
+                expected = str(region.get("reading_order"))
+                if badge is None or values != [expected] or badge.attrib.get("data-derived-from") != rid:
+                    q5_issues.append({"element_id": rid, "kind": "reading_badge", "expected": expected, "actual": values})
+                else:
+                    badge_values.extend(values)
+                label = text_ids.get("text:" + rid)
+                actual_label = "" if label is None else "".join(label.itertext())
+                if actual_label != str(region.get("label", "")).replace("\n", ""):
+                    q5_issues.append({"element_id": rid, "kind": "panel_text", "actual": actual_label})
+            if badge_values != ["1", "2", "3", "4"]:
+                q5_issues.append({"kind": "reading_badge_sequence", "actual": badge_values, "expected": ["1", "2", "3", "4"]})
+            for edge in spec.get("edges", []):
+                if not isinstance(edge, dict) or edge.get("kind") != "sequence":
+                    continue
+                src_role = panel_roles.get(str(node_parents.get(str(edge.get("src")))))
+                dst_role = panel_roles.get(str(node_parents.get(str(edge.get("dst")))))
+                if src_role not in role_order or dst_role not in role_order or src_role == dst_role:
+                    continue
+                path = paths.get(str(edge.get("id")))
+                direction_ok = edge.get("direction") == "directed" and role_order[dst_role] == role_order[src_role] + 1
+                readback_ok = (path is not None and path.attrib.get("data-src") == str(edge.get("src")) and
+                               path.attrib.get("data-dst") == str(edge.get("dst")) and path.attrib.get("data-kind") == "sequence")
+                if not direction_ok or not readback_ok:
+                    q5_issues.append({"element_id": edge.get("id"), "kind": "information_chain",
+                                      "src_role": src_role, "dst_role": dst_role, "direction_ok": direction_ok, "readback_ok": readback_ok})
+            checks.append({"check": "Q5 SVG badges, panel text and explicit information chain",
+                           "result": "fail" if q5_issues else "pass", "badge_values": badge_values, "issues": q5_issues})
+        return checks
     except Exception as exc:
         return [{"check": "editable SVG XML parse", "result": "fail", "detail": f"{type(exc).__name__}: {exc}"}]
 
@@ -536,6 +611,7 @@ def run(args: argparse.Namespace) -> int:
     case_path = Path(args.case).resolve()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    clean_generated_outputs(out)
     try:
         case = load_case(case_path)
     except Exception as exc:
@@ -650,17 +726,23 @@ def run(args: argparse.Namespace) -> int:
         preview_name = str(result["artifact"].get("preview") or "")
         has_real_preview = bool(preview_name.endswith(".png") and (out / preview_name).is_file())
         complete = not missing and not blocking and not blocking_checks and has_real_preview and result["parse"]["status"] == "ok"
-        result["case_status"] = "complete" if complete else "incomplete"
+        # Missing contract values are blocked even when useful partial artifacts
+        # exist; renderer/font/scientific review with all contract values remains
+        # incomplete.  Neither path is represented as complete.
+        result["case_status"] = "complete" if complete else "blocked" if missing else "incomplete"
         result["parse"]["notes"].append(f"case_status={result['case_status']}; blocking_issues={len(blocking)}; blocking_checks={len(blocking_checks)}; unresolved_contract_fields={len(missing)}")
         save_results(out, case, result, context)
         print(json.dumps({"status": result["case_status"], "case_id": case_id, "nodes": analysis.get("node_count", 0),
                           "edges": analysis.get("edge_count", 0), "exports": result["artifact"]["exports"],
                           "issues": len(blocking), "missing_contract_fields": len(missing),
                           "result": str(out / "result.json")}, ensure_ascii=False))
-        return 0 if complete else 3
+        return 0 if complete else 2 if missing else 3
     except Exception as exc:
         result["parse"] = dict(result.get("parse", {"status": "partial", "notes": []}))
-        result["parse"]["status"] = "partial" if graph else "failed"
+        # Reaching this handler means case.json itself was loaded.  A missing or
+        # malformed task/spec is therefore a partial input parse, not a total
+        # case.json parse failure; unreadable case.json returns earlier as failed.
+        result["parse"]["status"] = "partial"
         result["parse"].setdefault("notes", []).append(f"{type(exc).__name__}: {exc}")
         svg_exists = (out / f"{base}.svg").is_file()
         has_partial = bool(svg_exists or result.get("evidence") or result.get("artifact", {}).get("exports"))

@@ -27,7 +27,7 @@ Exit 0 = complete; 2 = blocked input/spec; 3 = incomplete/needs review. Parse st
 
 Python 3 is required. Recommended tools are `fc-list`, LibreOffice, `pdftoppm`, `pdfinfo`, `pdffonts`, `pdftotext` and Pillow; CairoSVG is optional. Fonts/renderers are runtime discoveries, not bundled binaries.
 
-Real export tries LibreOffice then CairoSVG for PDF and pdftoppm then CairoSVG for PNG. Validation covers PDF magic/nonempty payload/single-page parse/font embedding, PNG magic/IHDR dimensions/aspect/nonempty bytes/decoded pixel variation, four panel roles, visible number badges, row-major reading order and source IDs. Grayscale generation is checked but is not an automatic contrast or scientific-readability certification.
+Real export tries LibreOffice then CairoSVG for PDF and pdftoppm then CairoSVG for PNG. Validation covers PDF magic/nonempty payload/single-page parse/font embedding, PNG magic/IHDR dimensions/aspect/nonempty bytes/decoded pixel variation, decoded single-channel nonblank grayscale output, four panel roles, visible number badges, row-major reading order, forward cross-panel information arrows, minimum 7-pt text and source IDs. Numeric labels require verified text/table values (visual-only sources need a separate `value_source`). Category grayscale encoding requires redundant shapes or 0.12 relative-luminance separation; scientific readability still requires Agent inspection.
 
 Missing pdffonts/renderer needs review rather than fabricated success. `DIAGRAM_DISABLE_EXPORT=1`, `DIAGRAM_DISABLE_FONTS=1`, `DIAGRAM_DISABLE_PDFFONTS=1` are synthetic dependency-failure hooks only and are cleared for smoke runs.
 

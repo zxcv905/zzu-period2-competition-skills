@@ -12,7 +12,7 @@ python3 /skills/weekly-skill/scripts/run_case.py \
 
 ## Result root
 
-`result.json` is initialized before expensive work and finalized after each safe stopping point. It always includes `case_id`, `parse`, `case_status`, `artifact`, `sources`, `evidence`, `verification`, `change_log`, `missing_information`, and `uncertainty`. Every root key in the input `output_contract` is mirrored and checked against its exemplar/JSON-Schema type. An unmapped additional key retains its required neutral type and gets an explicit missing-information reason rather than invented semantic content.
+`result.json` is initialized before expensive work and finalized after each safe stopping point. It always includes `case_id`, `parse`, `case_status`, `artifact`, `sources`, `evidence`, `verification`, `change_log`, `missing_information`, and `uncertainty`. Every root key in the input `output_contract` is mirrored and checked against its exemplar/JSON-Schema type. Supply source-grounded additional values in `deck_spec.result_fields`, keyed by the original contract root name. Empty, absent or wrongly typed values retain a neutral value of the declared type and an explicit missing-information reason; engine-owned fields cannot be overridden.
 
 Statuses are separate:
 

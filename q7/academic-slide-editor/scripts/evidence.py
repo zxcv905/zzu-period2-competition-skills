@@ -115,6 +115,13 @@ def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path) ->
         if not isinstance(slide, dict):
             errors.append(f"slide {slide_number}: not an object")
             continue
+        output_slide_number = slide_number
+        if str(spec.get("domain", "")).casefold() == "q7":
+            candidate = slide.get("page", slide_number)
+            if str(spec.get("mode", "")) in ("edit", "adapt"):
+                candidate = slide.get("target_slide", slide.get("source_slide", candidate))
+            if isinstance(candidate, int) and not isinstance(candidate, bool) and candidate > 0:
+                output_slide_number = candidate
         if slide.get("action") == "preserve" and not slide.get("evidence"):
             # An untouched starting-deck page makes no newly authored claim.
             continue
@@ -173,14 +180,14 @@ def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path) ->
             if page in (None, "") and not locator:
                 errors.append(f"slide {slide_number}: evidence lacks page or section/figure/table/row/field locator")
             flat = dict(item)
-            flat.update({"slide": slide_number, "source": str(source_value), "resolved_source": str(path), "quote": quote, "extraction": method})
+            flat.update({"slide": output_slide_number, "source": str(source_value), "resolved_source": str(path), "quote": quote, "extraction": method})
             flattened.append(flat)
             source_key = str(path)
             source_item = sources.setdefault(source_key, {
                 "source": str(source_value), "path": str(path), "extraction": method, "slides": [], "locators": [],
             })
-            if slide_number not in source_item["slides"]:
-                source_item["slides"].append(slide_number)
+            if output_slide_number not in source_item["slides"]:
+                source_item["slides"].append(output_slide_number)
             source_item["locators"].append({k: v for k, v in {"page": page, **locator, "quote": quote}.items() if v not in (None, "")})
             if method == "pdftotext_layout":
                 uncertainty.append({"item": f"PDF extraction for {path.name}", "reason": "quotation presence is checked, but scanned text/equations may require visual review"})

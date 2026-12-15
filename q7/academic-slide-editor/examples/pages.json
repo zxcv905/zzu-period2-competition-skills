@@ -1,0 +1,23 @@
+[
+  {
+    "page": 1,
+    "role": "method",
+    "claim": "Section 2 maps paired samples to the same calibration step.",
+    "notes": "Pause to examine the assumptions behind this method statement and distinguish them from the cited observation.",
+    "transition": "Move to the next page while preserving the same source boundary.",
+    "evidence": [
+      {
+        "source": "synthetic_source.md",
+        "quote": "Method: Section 2 maps paired samples to the same calibration step.",
+        "page": 1,
+        "section": "Section 2"
+      }
+    ],
+    "slots": {
+      "title": "Method focus under source control",
+      "body": [
+        "Keep the cited limitation visible before discussing any interpretation."
+      ]
+    }
+  }
+]

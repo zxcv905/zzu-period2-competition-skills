@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from evidence import evidence_coverage_by_role, evidence_for_slide, normalize_text
-from ooxml import A, NS, P, DeckPackage, all_shapes, direct_geometry, shape_placeholder, shape_text
+from ooxml import A, NS, P, DeckPackage, all_shapes, direct_geometry, sha256, shape_placeholder, shape_text
 
 BACKUP_ROLES = {"backup", "qa_backup", "appendix", "问答", "备用"}
 ALLOWED_STRENGTH = {"strong", "moderate", "weak", "speculative", "强", "中", "弱", "推测"}
@@ -23,6 +23,8 @@ ALLOWED_STRENGTH = {"strong", "moderate", "weak", "speculative", "强", "中", "
 
 def normalize_spec(spec: dict[str, Any]) -> dict[str, Any]:
     spec = copy.deepcopy(spec)
+    if not spec.get("mode"):
+        spec["mode"] = "edit" if spec.get("starting_deck") else "template" if spec.get("template_path") or spec.get("template") else "scratch"
     if "slides" not in spec and isinstance(spec.get("outline"), list):
         pages = spec.get("pages", spec.get("slots", []))
         by_page = {item.get("page"): item for item in pages if isinstance(item, dict)} if isinstance(pages, list) else {}
@@ -74,6 +76,14 @@ def validate_spec(spec: dict[str, Any], constraints: dict[str, Any], domain: str
         if not isinstance(slide, dict):
             errors.append(f"slide {index}: expected object")
             continue
+        if domain == "q7" and str(spec.get("mode", "")) in ("edit", "adapt"):
+            target = slide.get("target_slide", slide.get("source_slide", slide.get("page")))
+            if isinstance(target, int) and not isinstance(target, bool) and target > 0:
+                if "page" in slide and slide.get("page") != target:
+                    errors.append(f"slide {index}: Q7 edit page identity {slide.get('page')!r} must equal target_slide {target}")
+                slide.setdefault("page", target)
+            else:
+                errors.append(f"slide {index}: Q7 edit target_slide/page must be a positive integer")
         if slide.get("action") == "preserve" and not slide.get("claim"):
             continue
         for field in ("role", "claim", "notes", "transition"):
@@ -302,25 +312,47 @@ def check_batch_format(package: DeckPackage, build_report: dict[str, Any], domai
 
 
 def per_slide_diff(original_path: Path | None, output_package: DeckPackage, spec: dict[str, Any], build_report: dict[str, Any]) -> list[dict[str, Any]]:
-    if original_path is None:
-        return [{"slide": i, "before": "", "after": s["text"], "notes_after": s["notes"],
-                 "changed": True, "reason": "new native slide from deck_spec"}
-                for i, s in enumerate(output_package.inspect()["slides"], 1)]
-    original = DeckPackage(original_path)
-    before = original.inspect()["slides"]
+    """Diff actual native pages and bind each authored after-page to its evidence.
+
+    Template sample slides are not fake "before" versions of generated pages.
+    Only Q7 edit mode compares the starting deck one-to-one.
+    """
     after = output_package.inspect()["slides"]
     by_output = {index: (handle, slide) for handle, slide, index in build_report.get("assignments", [])}
+    scoped_edit = original_path is not None and build_report.get("mode") == "edit"
+    if not scoped_edit:
+        result = []
+        for index, after_slide in enumerate(after, 1):
+            _, slide = by_output.get(index, (None, None))
+            result.append({
+                "slide": index, "before": "", "after": after_slide.get("text", ""),
+                "notes_before": "", "notes_after": after_slide.get("notes", ""),
+                "changed": True, "slide_xml_preserved": False,
+                "evidence_after": copy.deepcopy(evidence_for_slide(slide or {})),
+                "reason": (slide or {}).get("edit_reason", "new native slide from pages.json/deck_spec"),
+            })
+        return result
+    original = DeckPackage(original_path)
+    before = original.inspect()["slides"]
+    original_handles = original.ordered_slides()
     result = []
     for index, after_slide in enumerate(after, 1):
         before_slide = before[index - 1] if index <= len(before) else {"text": "", "notes": ""}
         handle, slide = by_output.get(index, (None, None))
         preserved_slide = bool(build_report.get("preserved_slide_xml", {}).get(str(index)))
+        before_hash = sha256(original.files[original_handles[index - 1].path]) if index <= len(original_handles) else ""
+        after_hash = sha256(output_package.files[handle.path]) if handle is not None else ""
+        text_changed = before_slide.get("text") != after_slide.get("text")
+        notes_changed = before_slide.get("notes") != after_slide.get("notes")
         result.append({
             "slide": index, "before": before_slide.get("text", ""), "after": after_slide.get("text", ""),
             "notes_before": before_slide.get("notes", ""), "notes_after": after_slide.get("notes", ""),
-            "changed": before_slide.get("text") != after_slide.get("text") or before_slide.get("notes") != after_slide.get("notes"),
+            "text_changed": text_changed, "notes_changed": notes_changed,
+            "changed": text_changed or notes_changed or before_hash != after_hash,
             "slide_xml_preserved": preserved_slide,
-            "reason": (slide or {}).get("edit_reason", "preserved unspecified slide" if preserved_slide else "deck_spec"),
+            "before_slide_xml_sha256": before_hash, "after_slide_xml_sha256": after_hash,
+            "evidence_after": copy.deepcopy(evidence_for_slide(slide or {})),
+            "reason": (slide or {}).get("edit_reason", "preserved unspecified slide" if preserved_slide else "pages.json/deck_spec"),
         })
     return result
 

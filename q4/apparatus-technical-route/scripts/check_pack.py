@@ -46,8 +46,18 @@ def validate(root: Path, require_github: bool = False) -> tuple[list[str], list[
             if set(fields) != {"name", "description"} or len(fields) != 2:
                 problems.append(f"frontmatter must contain only name and description; found {fields}")
             name = re.search(r"^name:\s*([^\n]+)$", match.group(1), re.M)
-            if not name or name.group(1).strip() != root.name:
-                problems.append("frontmatter name must equal package directory name")
+            if not name or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name.group(1).strip()):
+                problems.append("frontmatter name must be a non-empty lowercase slug")
+            try:
+                import yaml  # type: ignore
+                parsed = yaml.safe_load(match.group(1))
+                if not isinstance(parsed, dict) or set(parsed) != {"name", "description"} or not all(isinstance(parsed.get(key), str) and parsed[key].strip() for key in ("name", "description")):
+                    problems.append("frontmatter YAML must contain non-empty string name and description only")
+            except ImportError:
+                # Regex checks above remain a dependency-free structural fallback.
+                pass
+            except Exception as exc:
+                problems.append(f"frontmatter YAML cannot be parsed: {type(exc).__name__}: {exc}")
     required = ["runtime.md", "references/method.md", "references/runtime.md", "scripts/run_case.py", "scripts/diagram_engine.py",
                 "scripts/domain.json", "examples/synthetic_case.json", "examples/synthetic_task.md",
                 "examples/synthetic_graph.json", "examples/synthetic_source.md", "examples/EXPECTED.md"]

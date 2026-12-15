@@ -5,14 +5,14 @@ The canonical one-case entry point is:
 ```sh
 python3 /skills/weekly-skill/scripts/run_case.py \
   --case /input/case.json --task /input/task.md \
-  --out /app/output --spec /app/work/deck_spec.json
+  --out /app/output --spec /app/work/deck_spec.json --pages /app/work/pages.json
 ```
 
 `run.py` is a compatibility wrapper. Each invocation handles one case only and performs no network, login, submission or external API operation.
 
 ## Result root
 
-`result.json` is initialized before expensive work and finalized after each safe stopping point. It always includes `case_id`, `parse`, `case_status`, `artifact`, `sources`, `evidence`, `verification`, `change_log`, `missing_information`, and `uncertainty`. Every root key in the input `output_contract` is mirrored and checked against its exemplar/JSON-Schema type. An unmapped additional key retains its required neutral type and gets an explicit missing-information reason rather than invented semantic content.
+`result.json` is initialized before expensive work and finalized after each safe stopping point. It always includes `case_id`, `parse`, `case_status`, `artifact`, `sources`, `evidence`, `verification`, `change_log`, `missing_information`, and `uncertainty`. Every root key in the input `output_contract` is mirrored and checked against its exemplar/JSON-Schema type. Supply actual additional values through `deck_spec.result_fields`; initialization placeholders never override a valid supplied value. An unmapped, empty or wrongly typed additional key retains its required neutral type and gets an explicit missing-information reason rather than invented semantic content.
 
 Statuses are separate:
 

@@ -1,53 +1,118 @@
-# Biological source-constrained graph method (Q3)
+# Source-constrained biological graph and edit method (Q3, second round)
 
 ## Scientific responsibility
 
-The case Agent must inspect original biological text, tables and figures. The kernel does not infer a mechanism from gene/protein-looking labels, synonyms or colors. Preserve source names and uncertainty; gene/protein normalization, receptor placement and all causal/transport judgments stay with the Agent. Literal quote and geometry passes are necessary audit checks, not biological validation.
+The case Agent must inspect actual biological text, tables and figures. The kernel does not extract a pathway from names, infer aliases, reverse an arrow, choose a compartment or invent a number. Literal locators and geometry are audit checks, not biological validation. Preserve uncertainty in the graph and `result.json`.
 
-## Graph schema
+## 1. New graph: `source-constrained-graph/2.0`
 
-Use `schema_version: source-constrained-graph/1.0`, `domain: q3`, `canvas`, sourced `title`, `sources`, `regions`, `nodes`, `edges`, `annotations`, and `legend`.
+Required top-level fields are `schema_version`, `domain:"q3"`, `canvas`, sourced `title`, `sources`, `regions`, `nodes`, `edges`, `annotations`, `encodings` and a sourced `legend` canvas. The input object is copied unchanged to output `graph.json`; computed display geometry/styles are recorded separately in `layout_check.json.effective_spec`.
 
-Regions model compartments or nested groups: `{id,label,x,y,width,height,parent?,source}`. Nodes and child regions must be completely contained by a declared parent. An edge crossing different direct parent regions requires `cross_region:true`; within one parent it must not be true.
+### Regions and entity/display instances
 
-A biological node requires:
+Regions are compartments or nested groups:
 
 ```json
-{"id":"kinase_1","label":"Exact source name","category":"protein",
- "entity_type":"protein","shape":"ellipse","x":100,"y":300,
- "width":180,"height":70,"parent":"cytoplasm",
- "source":{"source_id":"paper","type":"text_quote","page":4,"quote":"Exact evidence sentence"}}
+{"id":"membrane","label":"cell membrane","region_type":"membrane",
+ "x":40,"y":230,"width":1320,"height":90,"parent":null,
+ "source":{"source_id":"paper","type":"text_quote","page":4,"quote":"exact source words"}}
 ```
 
-Allowed Q3 `entity_type` values are exactly those in `scripts/domain.json`: `gene`, `protein`, `complex`, `cell`, `cell_type`, `compartment`, `receptor`, `ligand`, `small_molecule`, `rna`, `other`. `other` is an explicit Agent decision requiring evidence, not an inference fallback. `category` is the exact visual legend class; multiple states of one protein may share a category but need distinct stable IDs and locations.
+Allowed `region_type` values are listed in `scripts/domain.json`. Ordinary child regions/nodes must be contained by their declared parent; sibling regions may not overlap. An edge whose endpoints have different **direct** parents requires `cross_region:true`, including a child compartment to its outer compartment.
 
-Every Q3 edge requires `kind`, `src`, `dst`, explicit `direction`, boolean `cross_region` and source. Activation, inhibition, modification and transport must be `directed`; a reverse or mutual arrow is never silently supplied. A transport may be intracompartmental only when explicitly marked so; cross-compartment flags still have to match actual parent regions.
+Every biological display node requires:
 
-Visual grammar: activation=solid arrow; inhibition=perpendicular target T; bind=circle endpoints, undirected/bidirectional; modify=dash-dot diamond; transport=thick dashed arrow; association=dotted squares; feedback=dash-dot return arrow; flow/sequence are also available only when biologically appropriate and sourced. The legend maps each `node.category` and `edge.kind` exactly once, with unused and missing mappings both rejected. Reusing a node category with inconsistent shape/fill/stroke encoding also fails; use separately sourced categories rather than an undocumented visual channel.
+```json
+{"id":"tf_nuclear_instance","entity_id":"entity:TF","canonical_name":"Exact source name",
+ "label":"Exact source name (nuclear)","state":"nuclear","category":"protein",
+ "entity_type":"protein","shape":"ellipse","x":200,"y":680,"width":200,"height":70,
+ "parent":"nucleus","source":{"source_id":"paper","type":"text_quote","page":4,"quote":"exact source words"}}
+```
 
-## Source locators
+- `id` identifies the display instance; `entity_id` identifies the biological entity. Reused `entity_id` instances must retain entity type/canonical name and have distinct explicit state/parent pairs. Different entity IDs may share a name; never merge them by spelling.
+- Allowed `entity_type`: gene, protein, complex, cell, cell_type, receptor, ligand, small_molecule, rna, other. A compartment is a region, not a node. `other` is an explicit sourced Agent decision.
+- Gene instances require explicit `italic:true`; other types may not use that grammar. No italics or type is inferred from capitalization.
+- A complex requires `complex_members:[{"entity_id":"entity:A","stoichiometry":1}, ...]` with total stoichiometry at least two. Members need not all be drawn, but their identities and the complex claim need source support.
+- `membrane_span:true` is permitted only with a `region_type:"membrane"` parent. The node must extend strictly above and below the membrane band while remaining within its lateral boundaries. A membrane-associated but non-spanning node remains ordinarily contained and omits this flag.
 
-`sources` is an array of `{id,path,sha256}`. Relative paths resolve against case first, then spec directory. Every title/region/node/edge/annotation/legend/item/interface carries a locator:
+### Five relation grammars
 
-- `text_quote`: verbatim `quote` and optional positive `page`. Text is exact matched. PDF uses `pdftotext`, optionally limited to the page; whitespace-normalized matching handles PDF line wraps without altering the stored quote.
-- `table_cell`: 1-based data `row`, exact CSV `column`, verbatim `value`.
-- `visual_region`: positive `page` and positive-size `[x,y,width,height]` bbox. The kernel checks source hash and locator shape; it cannot decide the scientific meaning of pixels.
-- `editable_source`: original `element_id` plus the source file/hash.
+| `kind` | Required semantics | Rendered grammar |
+|---|---|---|
+| activation | `direction:"directed"`; src activates dst | solid filled target arrow |
+| inhibition | directed src inhibits dst | solid perpendicular target T-bar |
+| bind | `direction:"undirected"`; no causal direction | solid line with circular open ends |
+| modify | directed plus non-empty `modification` qualifier | dash-dot target arrow plus editable qualifier label |
+| transport | directed plus cargo/scope/from/to fields below | thick dashed open target arrow |
 
-Evidence copies source strings unchanged and records resolved path, actual hash and match result. Do not add a number/p-value/timepoint merely because it appears in a style or a different source row.
+All edges need stable `id`, `src`, `dst`, `kind`, `direction`, boolean `cross_region`, route and source. Q3 rejects other relation kinds rather than silently substituting association/flow. A sourced feedback loop uses the appropriate biological kind and an explicit non-degenerate route; self-edges are rejected.
 
-## Geometry and editability
+Transport connects source and target display instances of the same entity and adds:
 
-Node shapes: `rectangle`, `rounded`, `ellipse`, `diamond`; x/y are bounding-box top-left. Use `straight`, `orthogonal` (`orientation:horizontal|vertical`, optional `mid`) or `explicit` nonempty `waypoints`. Endpoints are calculated by ray-to-shape intersections (or exact declared interfaces), not by connecting centers. T-bar geometry is perpendicular to the target segment. All rendered `path d` coordinates are read back and checked.
+```json
+{"kind":"transport","transported_entity_id":"entity:TF",
+ "transport_scope":"intercompartmental","from_region":"cytoplasm","to_region":"nucleus",
+ "src":"tf_cytoplasmic_instance","dst":"tf_nuclear_instance",
+ "direction":"directed","cross_region":true}
+```
 
-Q3 graphs normally use compartment bands and orthogonal transport routes, but no band position is inferred. Parent failures, sibling-region or node overlap, non-endpoint penetration, edge intersections, false/missing cross-region flags, text overflow, legend obstruction and unknown relation/entity types all prevent completion.
+`from_region`/`to_region` must equal the source/target instance parents. `intercompartmental` requires different parents; `intracompartmental` requires the same parent. A carrier-mediated claim should be represented separately by sourced binding/regulation relations, not by erasing cargo identity.
 
-SVG uses layers `regions`, `nodes`, `edges`, `labels`, `legend`; biological shapes carry their supplied IDs. Labels remain unsplit `<text>` with a whole original line per `<tspan>`; explicit newlines only. Gene italics require explicit `italic:true`, never name-format guessing.
+Routes are `straight`, `orthogonal` (`orientation:horizontal|vertical`, optional `mid`) or `explicit` with non-empty waypoints. Endpoints are shape-boundary/interface intersections, not node centers. Paths, endpoint penetration, non-endpoint collisions, crossings, text overflow and legend obstruction are checked.
 
-## Q3 runtime intermediates
+## 2. One encoding table generates the legend
 
-`entities.json` and `edges.json` are exact projections of the Agent graph. `legend_encoding.json` records category/kind mappings and counts. `layout_check.json` contains detailed domain and geometry failures. These are audit views, not a second science generator.
+Do not maintain a separate handwritten legend. `legend` supplies only `{id,title,x,y,width,source}`; rows follow first use of actual node categories, edge kinds and quantitative encodings. A legacy `legend.items` draft is accepted only when no top-level `encodings` exists, and is first projected into that table.
 
-## Limits
+Categorical examples:
 
-No automated alias resolution, receptor membrane orientation analysis, transmembrane bilayer drawing primitive, statistical encoding or self-loop routing is provided. Text metrics are approximate; rounded/ellipse collision checks use fine polygons while endpoint rays are analytic. The Agent must still inspect the paper and preview. No scientific claim is guaranteed by a complete export status.
+```json
+{"id":"enc:protein","channel":"category","category":"protein","label":"Protein","source":{}}
+{"id":"enc:activation","channel":"relation","category":"activation","label":"Activation","source":{}}
+```
+
+Every used category/kind needs exactly one corresponding encoding; missing, duplicate and unused encodings fail. Node category samples retain the base shape/style; relation samples use the actual relation grammar.
+
+Quantitative encodings support `fill`, `size` and `stroke_width`:
+
+```json
+{"id":"enc:abundance-fill","channel":"fill","field":"abundance",
+ "applies_to":["protein"],"label":"Protein abundance","unit":"TPM",
+ "domain":[0,10],"range":["#ffffff","#2166ac"],"source":{}}
+```
+
+- `size` range contains positive scale multipliers and uses `base_width`/`base_height` (or initial width/height). Scaling preserves the declared node center. `stroke_width` range is in pixels; fill uses two six-digit hex colors with linear RGB interpolation.
+- Target elements carry `values:{"abundance":7.5}` and `value_sources:{"abundance":<locator>}`. Each encoded value receives its own evidence record; a text/table locator must contain the same numeric value.
+- `applies_to` must explicitly select node categories **or** edge kinds. Domain values must be finite and increasing. Out-of-domain values fail without clamping; missing values retain base style, are marked `missing_unencoded` and block completion with review status. No imputation or silent range extension occurs.
+- `legend_encoding.json` records generated category/relation rows and every data scale/value/computed result. SVG readback compares actual fills, sizes, stroke widths, samples and editable legend text with this audit.
+
+## 3. Source registry and evidence
+
+`sources` entries are `{id,path,sha256,version?}`; relative paths resolve against the case directory first, then the spec directory. Every title/region/node/edge/annotation/encoding/legend/interface has one locator:
+
+- `text_quote`: verbatim `quote`; PDF accepts positive `page` and whitespace-normalized line wraps. Plain text accepts positive 1-based `line`; the returned verification records actual start/end lines. A declared wrong line fails even if the same words occur earlier.
+- `table_cell`: 1-based data `row`, exact CSV `column`, verbatim string `value`.
+- `visual_region`: positive `page` and positive-size `[x,y,width,height]`; raster frame count and bounds are checked. Pixel interpretation remains native scientific review.
+- `editable_source`: original SVG `element_id` plus verified source hash and actual ID existence.
+
+## 4. Source-preserving SVG text edit
+
+Use `schema_version:"source-constrained-svg-edit/1.0"`, `domain:"q3"`, `mode:"source_preserving_svg_edit"`, matching canvas, sources and:
+
+```json
+{"edit":{"source_id":"original_svg","operations":[
+  {"id":"rename-1","op":"replace_text","element_id":"text:ligand",
+   "expected":"Old exact text","new":"New text",
+   "source":{"source_id":"workorder","type":"text_quote","line":8,"quote":"exact edit instruction"}}
+]}}
+```
+
+The original SVG must be readable, hash-verified XML with unique IDs. Each target must be exactly one ordinary `<text id="...">` with exact expected content; new text is non-empty single-line text. Only the target inner bytes are replaced. `edit_audit.json` records target before/after hashes, per-operation outside-target hashes, original/edited ID counts and applied/failed preconditions. Update corresponding node and legend text as separate explicit targets when required.
+
+This compact editor does **not** claim arbitrary path/style/structure editing, prefixed XML text elements or multiline reflow. Targets with descendant XML IDs fail final ID-preservation review rather than silently deleting those IDs. Failed operations can leave an honestly labelled partial SVG; they cannot produce `complete`.
+
+## 5. Editability and limits
+
+SVG layers are `regions/nodes/edges/labels/legend`, with stable IDs, editable `<text>/<tspan>`, biological data attributes and no rasterized replacement. Export checks cover real PDF/PNG signatures, page/font inspection, dimensions, aspect and decoded nonblank pixels. Inspect the actual preview as well.
+
+Self-loops, automatic alias/mechanism extraction, automatic membrane orientation (N/C termini), curved/freeform routing, statistical inference and arbitrary SVG restructuring remain unsupported. Text metrics and polygon approximations do not replace visual/scientific review. A `complete` status means all declared mechanical/export/contract checks passed, not that the mechanism is scientifically certified.

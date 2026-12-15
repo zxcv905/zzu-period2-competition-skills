@@ -12,7 +12,7 @@ python3 /skills/weekly-skill/scripts/run_case.py \
 
 ## Result root
 
-`result.json` is initialized before expensive work and finalized after each safe stopping point. It always includes `case_id`, `parse`, `case_status`, `artifact`, `sources`, `evidence`, `verification`, `change_log`, `missing_information`, and `uncertainty`. Every root key in the input `output_contract` is mirrored and checked against its exemplar/JSON-Schema type. An unmapped additional key retains its required neutral type and gets an explicit missing-information reason rather than invented semantic content.
+`result.json` is initialized before expensive work and finalized after each safe stopping point. It always includes `case_id`, `parse`, `case_status`, `artifact`, `sources`, `evidence`, `verification`, `change_log`, `missing_information`, and `uncertainty`. Every root key in the input `output_contract` is mirrored and checked against its exemplar/JSON-Schema type. Supply additional source-grounded values explicitly in `deck_spec.result_fields`; engine-owned fields cannot be overridden. An unmapped or wrongly typed additional key retains its required neutral type and gets an explicit missing-information reason rather than invented semantic content.
 
 Statuses are separate:
 
@@ -25,9 +25,9 @@ Statuses are separate:
 
 - `deck.pptx`: native OOXML text/placeholders/images and editable notes; never a page-image impersonation.
 - `deck.pdf`: only when actual LibreOffice export succeeds.
-- `page-NN.png`: only from actual `pdftoppm` output; each file is decoded, dimension-checked and sampled for nonblank pixels.
+- `page-NN.png`: only from actual `pdftoppm`, `pdftocairo` or PyMuPDF rendering of the exported PDF; each file is decoded, dimension-checked and sampled for nonblank pixels.
 - `outline.json`, `pages.json`, `fit_report.json`: Agent-authored content and measured font-fit history.
-- `layout_map.json`: before/after layout, placeholder, theme and inheritance records.
+- `layout_map.before.json`, `layout_map.json`, `template.json`: source hash and before/after layout indices, placeholders, theme and inheritance records.
 - `inspection.json`: OOXML parse, native text, notes, relationship, slide-layout and media readback.
 - `render_report.json`: LibreOffice, page count, pdffonts embedding and PNG inspections.
 - Q7 also emits `before.pptx` for edited cases and `diff.json`; Q8 emits `audience.json`, `qa.json`, `tradeoffs.md`; Q9 exposes the final layout map in `artifact`.

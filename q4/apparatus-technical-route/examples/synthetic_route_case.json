@@ -1,0 +1,21 @@
+{
+  "case_id": "SYNTHETIC-Q4-ROUTE-002",
+  "output_contract": {
+    "case_id": "",
+    "parse": {},
+    "case_status": "",
+    "artifact": {"editable_source": "", "exports": [], "preview": ""},
+    "sources": [],
+    "evidence": [],
+    "verification": [],
+    "change_log": [],
+    "missing_information": [],
+    "uncertainty": [],
+    "parts": [],
+    "pipes": [],
+    "steps": [],
+    "technical_route": []
+  },
+  "materials": ["synthetic_route_source.md"],
+  "synthetic": true
+}

@@ -30,4 +30,12 @@ Required baseline: Python 3.10+ and the standard library. Optional readers/expor
 
 No installation, external API, web service or network call is required at case runtime. The submission package contains text resources only; generated SVG/PDF/PNG artifacts belong to the case output directory, not to the package.
 
-The script exits 0 only for a complete result, 3 for a usable partial result with unresolved checks, and 2 for a blocked input/workflow. `result.json` is initialized before data processing and updated after each substantive stage. Do not convert a partial or blocked status to complete without resolving the listed evidence gap.
+The script exits 0 only for a complete result, 3 for a usable partial result with unresolved checks, and 2 for a blocked input/workflow. `result.json` is initialized before data processing and updated after each substantive stage. Known generated artifacts are cleared at the start of a run so a blocked rerun cannot reuse stale files. Do not convert a partial or blocked status to complete without resolving the listed evidence gap.
+
+Reopen and audit the final editable source independently:
+
+```bash
+python3 scripts/verify_case.py --out /app/output
+```
+
+This writes `svg_verification.json` and exits 0 only when the map/graph, independently reread source cells, current source hashes, editable SVG structure and actual mark/error geometry all agree; it exits 1 on any failed audit and does not rewrite `result.json`. Generation also records these checks in `result.json` and `svg_verification.json`. If `fc-list` is unavailable or a requested font is replaced, font status remains `needs_review` rather than certifying an unknown font.

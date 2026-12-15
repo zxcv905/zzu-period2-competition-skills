@@ -172,6 +172,35 @@ def shape_text(shape: ET.Element) -> str:
     return "\n".join(node.text or "" for node in shape.findall(".//a:t", NS))
 
 
+def notes_with_context(slide: dict[str, Any]) -> str:
+    """Keep delivery guidance separate while adding compact provenance cues."""
+    parts = [str(slide.get("notes", "")).strip()]
+    evidence = list(slide.get("evidence", [])) if isinstance(slide.get("evidence", []), list) else []
+    slots = slide.get("slots", {}) if isinstance(slide.get("slots", {}), dict) else {}
+    images = slots.get("images", []) if isinstance(slots.get("images", []), list) else []
+    for image in images:
+        if isinstance(image, dict) and isinstance(image.get("evidence"), list):
+            evidence.extend(image["evidence"])
+    locators = []
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("source", item.get("file", "source")))
+        if item.get("page", item.get("source_page")) not in (None, ""):
+            label += " p." + str(item.get("page", item.get("source_page")))
+        for key in ("section", "figure", "table", "equation", "row", "field"):
+            if item.get(key) not in (None, ""):
+                label += " " + str(item[key])
+        if label not in locators:
+            locators.append(label)
+    if locators:
+        parts.append("Evidence: " + "; ".join(locators))
+    transition = str(slide.get("transition", "")).strip()
+    if transition:
+        parts.append("Transition: " + transition)
+    return "\n".join(part for part in parts if part)
+
+
 def all_shapes(root: ET.Element) -> list[ET.Element]:
     tree = root.find("./p:cSld/p:spTree", NS)
     if tree is None:
@@ -671,14 +700,10 @@ class DeckPackage:
                                 "reason": str(slide.get("edit_reason", "deck_spec slots"))})
             for image in slots.get("images", []) if isinstance(slots.get("images", []), list) else []:
                 image_reports.append(self._insert_image(root, handle, slide, image, output_index, spec))
-            notes = str(slide.get("notes", "")).strip()
-            transition = str(slide.get("transition", "")).strip()
-            notes_text = notes + ("\nTransition: " + transition if transition else "")
+            notes_text = notes_with_context(slide)
             self.set_notes(handle.path, notes_text)
         elif slide.get("notes"):
-            notes = str(slide.get("notes", "")).strip()
-            transition = str(slide.get("transition", "")).strip()
-            self.set_notes(handle.path, notes + ("\nTransition: " + transition if transition else ""))
+            self.set_notes(handle.path, notes_with_context(slide))
         self.set_root(handle.path, root)
         changes.extend({"file": handle.path, "slide": output_index, **image} for image in image_reports)
         return {"fit": reports, "changes": changes}
@@ -757,7 +782,8 @@ class DeckPackage:
         ET.SubElement(geom, q(A, "avLst"))
         tree.append(pic)
         return {"change": "inserted native image with aspect-preserving contain", "reason": f"source image {path.name}",
-                "image": str(path), "media_part": media_part, "source_width": width_px, "source_height": height_px,
+                "image": str(path), "media_part": media_part, "embed": rid, "source_sha256": sha256(path.read_bytes()),
+                "source_width": width_px, "source_height": height_px,
                 "source_ratio": fitted["source_ratio"], "placed_ratio": fitted["placed_ratio"],
                 "x": geometry["x"] + fitted["x_offset_emu"], "y": geometry["y"] + fitted["y_offset_emu"],
                 "cx": fitted["width_emu"], "cy": fitted["height_emu"]}

@@ -64,7 +64,14 @@ def output_contract(case: Any) -> dict[str, Any]:
                 return copy.deepcopy(inner)
         return copy.deepcopy(raw)
     if isinstance(raw, list):
-        return {str(item): "" for item in raw if isinstance(item, str)}
+        fields = {}
+        for item in raw:
+            if isinstance(item, str):
+                fields[item] = ""
+            elif isinstance(item, dict) and isinstance(item.get("name", item.get("key")), str):
+                name = item.get("name", item.get("key"))
+                fields[name] = copy.deepcopy(item.get("schema", item))
+        return fields
     return {}
 
 
@@ -73,12 +80,24 @@ def schema_type(exemplar: Any) -> str:
         return exemplar
     if isinstance(exemplar, dict):
         declared = exemplar.get("type")
+        if isinstance(declared, list):
+            declared = next((item for item in declared if item != "null"), None)
+        if declared is None:
+            for combinator in ("anyOf", "oneOf"):
+                choices = exemplar.get(combinator)
+                if isinstance(choices, list) and choices:
+                    declared = schema_type(choices[0])
+                    break
         if declared == "array" or "items" in exemplar:
             return "array"
         if declared == "object" or "properties" in exemplar:
             return "object"
         if declared in ("string", "number", "integer", "boolean"):
             return declared
+        if isinstance(exemplar.get("enum"), list):
+            choices = [item for item in exemplar["enum"] if item is not None]
+            if choices:
+                return schema_type(choices[0])
         return "object"
     if isinstance(exemplar, list):
         return "array"
@@ -116,7 +135,8 @@ def _base_result(case_id: str) -> dict[str, Any]:
 
 
 def _known_key_value(key: str, base: dict[str, Any]) -> tuple[bool, Any]:
-    if key in base:
+    # Neutral placeholders for additional keys must not mask explicit values.
+    if key in FIXED_KEYS and key in base:
         return True, copy.deepcopy(base[key])
     aliases = {
         "status": "case_status", "parse_status": "parse",
@@ -130,9 +150,11 @@ def _known_key_value(key: str, base: dict[str, Any]) -> tuple[bool, Any]:
     return False, None
 
 
-def mirror_contract(contract: dict[str, Any], base: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """Mirror every contract root key while retaining engine-owned keys."""
+def mirror_contract(contract: dict[str, Any], base: dict[str, Any],
+                    supplied: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Mirror root keys; only explicit result_fields fill additional keys."""
     result = copy.deepcopy(base)
+    supplied = supplied if isinstance(supplied, dict) else {}
     missing: list[dict[str, str]] = []
     for key, exemplar in contract.items():
         known, value = _known_key_value(key, base)
@@ -147,10 +169,19 @@ def mirror_contract(contract: dict[str, Any], base: dict[str, Any]) -> tuple[dic
             result[key] = placeholder_for_type(kind)
             missing.append({"field": key, "reason": f"engine value does not match contract type {kind}"})
             continue
+        if key in supplied:
+            value = supplied[key]
+            empty_string = isinstance(value, str) and not value.strip()
+            if not empty_string and value is not None and (kind == "unknown" or schema_matches(value, kind)):
+                result[key] = copy.deepcopy(value)
+            else:
+                result[key] = placeholder_for_type(kind)
+                missing.append({"field": key, "reason": f"Agent-supplied result_fields value is empty or does not match contract type {kind}"})
+            continue
         result[key] = placeholder_for_type(kind)
         missing.append({
             "field": key,
-            "reason": "no safe domain-specific mapping for this additional contract key; retained original type instead of inventing content",
+            "reason": "no safe domain-specific mapping for this additional contract key; supply a source-grounded result_fields value of the declared type",
         })
     return result, missing
 
@@ -195,9 +226,10 @@ def initial_result(case: Any, case_path: Path, out_dir: Path, reason: str = "run
     return result
 
 
-def finalize_result(case: Any, case_path: Path, out_dir: Path, base: dict[str, Any]) -> dict[str, Any]:
+def finalize_result(case: Any, case_path: Path, out_dir: Path, base: dict[str, Any],
+                    contract_values: dict[str, Any] | None = None) -> dict[str, Any]:
     contract = output_contract(case)
-    mirrored, unmapped = mirror_contract(contract, base)
+    mirrored, unmapped = mirror_contract(contract, base, contract_values)
     existing = mirrored.setdefault("missing_information", [])
     if isinstance(existing, list):
         known = {(x.get("field"), x.get("reason")) for x in existing if isinstance(x, dict)}

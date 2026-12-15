@@ -1,39 +1,420 @@
 {
   "schema_version": "source-constrained-graph/1.0",
   "domain": "q4",
-  "canvas": {"width": 1300, "height": 950, "background": "#ffffff", "dpi": 200},
-  "title": {"id": "title", "text": "合成装置与技术路线（非正式案例）", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "合成装置与技术路线（非正式案例）"}},
-  "sources": [{"id": "synthetic", "path": "synthetic_source.md", "sha256": "abbeb3732f89a20dc4ab75e19da2d4077046d56a0942798654ff0cba780e490d"}],
+  "canvas": {
+    "width": 1300,
+    "height": 950,
+    "background": "#ffffff",
+    "dpi": 200
+  },
+  "title": {
+    "id": "title",
+    "text": "合成装置与技术路线（非正式案例）",
+    "source": {
+      "source_id": "synthetic",
+      "type": "text_quote",
+      "quote": "合成装置与技术路线（非正式案例）",
+      "line": 3
+    }
+  },
+  "sources": [
+    {
+      "id": "synthetic",
+      "path": "synthetic_source.md",
+      "sha256": "abbeb3732f89a20dc4ab75e19da2d4077046d56a0942798654ff0cba780e490d"
+    }
+  ],
   "regions": [
-    {"id": "apparatus_region", "label": "实验装置", "x": 40, "y": 90, "width": 1210, "height": 320, "fill": "#f5f8fb", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "实验装置"}},
-    {"id": "route_region", "label": "技术路线", "x": 40, "y": 450, "width": 1210, "height": 210, "fill": "#f7fbf4", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "技术路线"}}
+    {
+      "id": "apparatus_region",
+      "label": "实验装置",
+      "x": 40,
+      "y": 90,
+      "width": 1210,
+      "height": 320,
+      "fill": "#f5f8fb",
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "实验装置",
+        "line": 4
+      }
+    },
+    {
+      "id": "route_region",
+      "label": "技术路线",
+      "x": 40,
+      "y": 450,
+      "width": 1210,
+      "height": 210,
+      "fill": "#f7fbf4",
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "技术路线",
+        "line": 5
+      }
+    }
   ],
   "nodes": [
-    {"id": "feed_tank", "label": "储料罐", "category": "material", "entity_type": "material", "shape": "ellipse", "x": 80, "y": 220, "width": 140, "height": 60, "parent": "apparatus_region", "fill": "#deebf7", "interfaces": [{"id": "feed_out", "side": "right", "offset": 0.5, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "储料罐向进料泵输送合成料液。"}}], "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "储料罐向进料泵输送合成料液。"}},
-    {"id": "feed_pump", "label": "进料泵", "category": "part", "entity_type": "part", "shape": "rectangle", "x": 330, "y": 210, "width": 160, "height": 80, "parent": "apparatus_region", "fill": "#fdd49e", "interfaces": [{"id": "pump_in", "side": "left", "offset": 0.5, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "进料泵向反应器输送合成料液。"}}, {"id": "pump_out", "side": "right", "offset": 0.5, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "进料泵向反应器输送合成料液。"}}], "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "进料泵向反应器输送合成料液。"}},
-    {"id": "reactor", "label": "反应器", "category": "part", "entity_type": "part", "shape": "rectangle", "x": 590, "y": 210, "width": 180, "height": 80, "parent": "apparatus_region", "fill": "#fdd49e", "interfaces": [{"id": "reactor_in", "side": "left", "offset": 0.5, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "进料泵向反应器输送合成料液。"}}, {"id": "reactor_out", "side": "right", "offset": 0.5, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "进料泵向反应器输送合成料液。"}}], "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "进料泵向反应器输送合成料液。"}},
-    {"id": "step_1", "label": "1 配料", "category": "step", "entity_type": "step", "step_no": 1, "shape": "rounded", "x": 80, "y": 520, "width": 180, "height": 70, "parent": "route_region", "fill": "#d9f0d3", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "1 配料"}},
-    {"id": "step_2", "label": "2 进料", "category": "step", "entity_type": "step", "step_no": 2, "shape": "rounded", "x": 340, "y": 520, "width": 180, "height": 70, "parent": "route_region", "fill": "#d9f0d3", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "2 进料"}},
-    {"id": "step_3", "label": "3 反应", "category": "step", "entity_type": "step", "step_no": 3, "shape": "rounded", "x": 600, "y": 520, "width": 180, "height": 70, "parent": "route_region", "fill": "#d9f0d3", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "3 反应"}},
-    {"id": "step_4", "label": "4 收集", "category": "step", "entity_type": "step", "step_no": 4, "shape": "rounded", "x": 860, "y": 520, "width": 180, "height": 70, "parent": "route_region", "fill": "#d9f0d3", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "4 收集"}}
+    {
+      "id": "feed_tank",
+      "label": "储料罐",
+      "category": "material",
+      "entity_type": "material",
+      "shape": "ellipse",
+      "x": 80,
+      "y": 220,
+      "width": 140,
+      "height": 60,
+      "parent": "apparatus_region",
+      "fill": "#deebf7",
+      "interfaces": [
+        {
+          "id": "feed_out",
+          "side": "right",
+          "offset": 0.5,
+          "source": {
+            "source_id": "synthetic",
+            "type": "text_quote",
+            "quote": "储料罐向进料泵输送合成料液。",
+            "line": 6
+          }
+        }
+      ],
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "储料罐向进料泵输送合成料液。",
+        "line": 6
+      }
+    },
+    {
+      "id": "feed_pump",
+      "label": "进料泵",
+      "category": "part",
+      "entity_type": "part",
+      "shape": "rectangle",
+      "x": 330,
+      "y": 210,
+      "width": 160,
+      "height": 80,
+      "parent": "apparatus_region",
+      "fill": "#fdd49e",
+      "interfaces": [
+        {
+          "id": "pump_in",
+          "side": "left",
+          "offset": 0.5,
+          "source": {
+            "source_id": "synthetic",
+            "type": "text_quote",
+            "quote": "进料泵向反应器输送合成料液。",
+            "line": 7
+          }
+        },
+        {
+          "id": "pump_out",
+          "side": "right",
+          "offset": 0.5,
+          "source": {
+            "source_id": "synthetic",
+            "type": "text_quote",
+            "quote": "进料泵向反应器输送合成料液。",
+            "line": 7
+          }
+        }
+      ],
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "进料泵向反应器输送合成料液。",
+        "line": 7
+      }
+    },
+    {
+      "id": "reactor",
+      "label": "反应器",
+      "category": "part",
+      "entity_type": "part",
+      "shape": "rectangle",
+      "x": 590,
+      "y": 210,
+      "width": 180,
+      "height": 80,
+      "parent": "apparatus_region",
+      "fill": "#fdd49e",
+      "interfaces": [
+        {
+          "id": "reactor_in",
+          "side": "left",
+          "offset": 0.5,
+          "source": {
+            "source_id": "synthetic",
+            "type": "text_quote",
+            "quote": "进料泵向反应器输送合成料液。",
+            "line": 7
+          }
+        },
+        {
+          "id": "reactor_out",
+          "side": "right",
+          "offset": 0.5,
+          "source": {
+            "source_id": "synthetic",
+            "type": "text_quote",
+            "quote": "进料泵向反应器输送合成料液。",
+            "line": 7
+          }
+        }
+      ],
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "进料泵向反应器输送合成料液。",
+        "line": 7
+      }
+    },
+    {
+      "id": "step_1",
+      "label": "1 配料",
+      "category": "step",
+      "entity_type": "step",
+      "step_no": 1,
+      "shape": "rounded",
+      "x": 80,
+      "y": 520,
+      "width": 180,
+      "height": 70,
+      "parent": "route_region",
+      "fill": "#d9f0d3",
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "1 配料",
+        "line": 8
+      }
+    },
+    {
+      "id": "step_2",
+      "label": "2 进料",
+      "category": "step",
+      "entity_type": "step",
+      "step_no": 2,
+      "shape": "rounded",
+      "x": 340,
+      "y": 520,
+      "width": 180,
+      "height": 70,
+      "parent": "route_region",
+      "fill": "#d9f0d3",
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "2 进料",
+        "line": 9
+      }
+    },
+    {
+      "id": "step_3",
+      "label": "3 反应",
+      "category": "step",
+      "entity_type": "step",
+      "step_no": 3,
+      "shape": "rounded",
+      "x": 600,
+      "y": 520,
+      "width": 180,
+      "height": 70,
+      "parent": "route_region",
+      "fill": "#d9f0d3",
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "3 反应",
+        "line": 10
+      }
+    },
+    {
+      "id": "step_4",
+      "label": "4 收集",
+      "category": "step",
+      "entity_type": "step",
+      "step_no": 4,
+      "shape": "rounded",
+      "x": 860,
+      "y": 520,
+      "width": 180,
+      "height": 70,
+      "parent": "route_region",
+      "fill": "#d9f0d3",
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "4 收集",
+        "line": 11
+      }
+    }
   ],
   "edges": [
-    {"id": "feed_to_pump", "src": "feed_tank", "dst": "feed_pump", "kind": "flow", "direction": "directed", "route": "straight", "medium": "合成料液", "label": "合成料液", "src_interface": "feed_out", "dst_interface": "pump_in", "cross_region": false, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "储料罐向进料泵输送合成料液。"}},
-    {"id": "pump_to_reactor", "src": "feed_pump", "dst": "reactor", "kind": "flow", "direction": "directed", "route": "straight", "medium": "合成料液", "label": "合成料液", "src_interface": "pump_out", "dst_interface": "reactor_in", "cross_region": false, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "进料泵向反应器输送合成料液。"}},
-    {"id": "sequence_1_2", "src": "step_1", "dst": "step_2", "kind": "sequence", "direction": "directed", "route": "straight", "cross_region": false, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "配料后进料，进料后反应，反应后收集。"}},
-    {"id": "sequence_2_3", "src": "step_2", "dst": "step_3", "kind": "sequence", "direction": "directed", "route": "straight", "cross_region": false, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "配料后进料，进料后反应，反应后收集。"}},
-    {"id": "sequence_3_4", "src": "step_3", "dst": "step_4", "kind": "sequence", "direction": "directed", "route": "straight", "cross_region": false, "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "配料后进料，进料后反应，反应后收集。"}}
+    {
+      "id": "feed_to_pump",
+      "src": "feed_tank",
+      "dst": "feed_pump",
+      "kind": "flow",
+      "direction": "directed",
+      "route": "straight",
+      "medium": "合成料液",
+      "label": "合成料液",
+      "src_interface": "feed_out",
+      "dst_interface": "pump_in",
+      "cross_region": false,
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "储料罐向进料泵输送合成料液。",
+        "line": 6
+      }
+    },
+    {
+      "id": "pump_to_reactor",
+      "src": "feed_pump",
+      "dst": "reactor",
+      "kind": "flow",
+      "direction": "directed",
+      "route": "straight",
+      "medium": "合成料液",
+      "label": "合成料液",
+      "src_interface": "pump_out",
+      "dst_interface": "reactor_in",
+      "cross_region": false,
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "进料泵向反应器输送合成料液。",
+        "line": 7
+      }
+    },
+    {
+      "id": "sequence_1_2",
+      "src": "step_1",
+      "dst": "step_2",
+      "kind": "sequence",
+      "direction": "directed",
+      "route": "straight",
+      "cross_region": false,
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "配料后进料，进料后反应，反应后收集。",
+        "line": 12
+      }
+    },
+    {
+      "id": "sequence_2_3",
+      "src": "step_2",
+      "dst": "step_3",
+      "kind": "sequence",
+      "direction": "directed",
+      "route": "straight",
+      "cross_region": false,
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "配料后进料，进料后反应，反应后收集。",
+        "line": 12
+      }
+    },
+    {
+      "id": "sequence_3_4",
+      "src": "step_3",
+      "dst": "step_4",
+      "kind": "sequence",
+      "direction": "directed",
+      "route": "straight",
+      "cross_region": false,
+      "source": {
+        "source_id": "synthetic",
+        "type": "text_quote",
+        "quote": "配料后进料，进料后反应，反应后收集。",
+        "line": 12
+      }
+    }
   ],
   "annotations": [],
   "legend": {
-    "id": "legend", "title": "图例", "x": 40, "y": 700, "width": 1210,
-    "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "图例"},
+    "id": "legend",
+    "title": "图例",
+    "x": 40,
+    "y": 700,
+    "width": 1210,
+    "source": {
+      "source_id": "synthetic",
+      "type": "text_quote",
+      "quote": "图例",
+      "line": 19
+    },
     "items": [
-      {"id": "legend_part", "element_type": "node", "category": "part", "label": "部件", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "部件"}},
-      {"id": "legend_material", "element_type": "node", "category": "material", "label": "物料", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "物料"}},
-      {"id": "legend_step", "element_type": "node", "category": "step", "label": "步骤", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "步骤"}},
-      {"id": "legend_flow", "element_type": "edge", "category": "flow", "label": "物料流向", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "物料流向"}},
-      {"id": "legend_sequence", "element_type": "edge", "category": "sequence", "label": "先后顺序", "source": {"source_id": "synthetic", "type": "text_quote", "page": 1, "quote": "先后顺序"}}
+      {
+        "id": "legend_part",
+        "element_type": "node",
+        "category": "part",
+        "label": "部件",
+        "source": {
+          "source_id": "synthetic",
+          "type": "text_quote",
+          "quote": "部件",
+          "line": 13
+        }
+      },
+      {
+        "id": "legend_material",
+        "element_type": "node",
+        "category": "material",
+        "label": "物料",
+        "source": {
+          "source_id": "synthetic",
+          "type": "text_quote",
+          "quote": "物料",
+          "line": 14
+        }
+      },
+      {
+        "id": "legend_step",
+        "element_type": "node",
+        "category": "step",
+        "label": "步骤",
+        "source": {
+          "source_id": "synthetic",
+          "type": "text_quote",
+          "quote": "步骤",
+          "line": 15
+        }
+      },
+      {
+        "id": "legend_flow",
+        "element_type": "edge",
+        "category": "flow",
+        "label": "物料流向",
+        "source": {
+          "source_id": "synthetic",
+          "type": "text_quote",
+          "quote": "物料流向",
+          "line": 16
+        }
+      },
+      {
+        "id": "legend_sequence",
+        "element_type": "edge",
+        "category": "sequence",
+        "label": "先后顺序",
+        "source": {
+          "source_id": "synthetic",
+          "type": "text_quote",
+          "quote": "先后顺序",
+          "line": 17
+        }
+      }
     ]
   }
 }

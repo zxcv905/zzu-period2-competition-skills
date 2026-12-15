@@ -172,6 +172,35 @@ def shape_text(shape: ET.Element) -> str:
     return "\n".join(node.text or "" for node in shape.findall(".//a:t", NS))
 
 
+def notes_with_context(slide: dict[str, Any]) -> str:
+    """Add concise evidence locators and delivery transition to native notes."""
+    parts = [str(slide.get("notes", "")).strip()]
+    evidence = list(slide.get("evidence", [])) if isinstance(slide.get("evidence", []), list) else []
+    slots = slide.get("slots", {}) if isinstance(slide.get("slots", {}), dict) else {}
+    for image in slots.get("images", []) if isinstance(slots.get("images", []), list) else []:
+        if isinstance(image, dict) and isinstance(image.get("evidence"), list):
+            evidence.extend(image["evidence"])
+    locators = []
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("source", item.get("file", "source")))
+        page = item.get("page", item.get("source_page"))
+        if page not in (None, ""):
+            label += " p." + str(page)
+        for key in ("section", "figure", "table", "equation", "row", "field"):
+            if item.get(key) not in (None, ""):
+                label += " " + str(item[key])
+        if label not in locators:
+            locators.append(label)
+    if locators:
+        parts.append("Evidence: " + "; ".join(locators))
+    transition = str(slide.get("transition", "")).strip()
+    if transition:
+        parts.append("Transition: " + transition)
+    return "\n".join(part for part in parts if part)
+
+
 def all_shapes(root: ET.Element) -> list[ET.Element]:
     tree = root.find("./p:cSld/p:spTree", NS)
     if tree is None:
@@ -472,17 +501,43 @@ class DeckPackage:
         self._ensure_content_override(part, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml")
         return SlideHandle(part, rid, None)
 
+    def _layout_parts(self) -> list[str]:
+        """Return layouts in presentation/master order, not filename guesswork."""
+        ordered: list[str] = []
+        pres = self.root("ppt/presentation.xml")
+        pres_rels = {rel.get("Id"): rel for rel in self.presentation_rels()}
+        master_ids = pres.findall("./p:sldMasterIdLst/p:sldMasterId", NS)
+        for master_id in master_ids:
+            rel = pres_rels.get(master_id.get(q(R, "id"), ""))
+            if rel is None:
+                continue
+            master = resolve_target("ppt/presentation.xml", rel.get("Target", ""))
+            if master not in self.files:
+                continue
+            master_rels_name = rels_part(master)
+            master_rels = {item.get("Id"): item for item in self.root(master_rels_name)} if master_rels_name in self.files else {}
+            for layout_id in self.root(master).findall("./p:sldLayoutIdLst/p:sldLayoutId", NS):
+                layout_rel = master_rels.get(layout_id.get(q(R, "id"), ""))
+                if layout_rel is None:
+                    continue
+                layout = resolve_target(master, layout_rel.get("Target", ""))
+                if layout in self.files and layout not in ordered:
+                    ordered.append(layout)
+        # Preserve inspectability of valid but unreferenced template parts.
+        for part in sorted((name for name in self.files if re.fullmatch(r"ppt/slideLayouts/slideLayout\d+\.xml", name)), key=natural_key):
+            if part not in ordered:
+                ordered.append(part)
+        return ordered
+
     def _layout_part(self, selector: str | int | None) -> str:
-        layouts = sorted((name for name in self.files if re.fullmatch(r"ppt/slideLayouts/slideLayout\d+\.xml", name)), key=natural_key)
+        layouts = self._layout_parts()
         if not layouts:
             raise ValueError("template has no slide layout")
-        if isinstance(selector, int) or (isinstance(selector, str) and selector.isdigit()):
+        if isinstance(selector, int) and not isinstance(selector, bool) or isinstance(selector, str) and selector.isdigit():
             index = int(selector)
             if 0 <= index < len(layouts):
                 return layouts[index]
-            if 1 <= index <= len(layouts):
-                return layouts[index - 1]
-            raise IndexError(f"layout index out of range: {selector}")
+            raise IndexError(f"zero-based layout index out of range: {selector}")
         if selector:
             for part in layouts:
                 csld = self.root(part).find("p:cSld", NS)
@@ -608,7 +663,7 @@ class DeckPackage:
                 info.external_attr = 0o600 << 16
                 archive.writestr(info, data)
         retained = {}
-        for prefix in ("ppt/slideMasters/", "ppt/slideLayouts/", "ppt/theme/"):
+        for prefix in ("ppt/slideMasters/", "ppt/slideLayouts/", "ppt/theme/", "ppt/footers/"): 
             names = sorted(name for name in self.original_files if name.startswith(prefix) and not name.endswith("/"))
             retained[prefix] = {name: sha256(self.original_files[name]) == sha256(self.files.get(name, b"")) for name in names}
         preserved = {}
@@ -619,7 +674,7 @@ class DeckPackage:
                     preserved[str(index)] = original_hashes[handle.path] == sha256(self.files[handle.path])
         return {"slide_handles": handles, "assignments": assignments, "fit": fit_reports,
                 "changes": change_log, "template_parts_retained": retained,
-                "preserved_slide_xml": preserved, "mode": mode}
+                "preserved_slide_xml": preserved, "mode": mode, "source_slide_count": len(original)}
 
     def apply_slide(self, handle: SlideHandle, slide: dict[str, Any], output_index: int, spec: dict[str, Any]) -> dict[str, Any]:
         root = self.root(handle.path)
@@ -671,14 +726,9 @@ class DeckPackage:
                                 "reason": str(slide.get("edit_reason", "deck_spec slots"))})
             for image in slots.get("images", []) if isinstance(slots.get("images", []), list) else []:
                 image_reports.append(self._insert_image(root, handle, slide, image, output_index, spec))
-            notes = str(slide.get("notes", "")).strip()
-            transition = str(slide.get("transition", "")).strip()
-            notes_text = notes + ("\nTransition: " + transition if transition else "")
-            self.set_notes(handle.path, notes_text)
+            self.set_notes(handle.path, notes_with_context(slide))
         elif slide.get("notes"):
-            notes = str(slide.get("notes", "")).strip()
-            transition = str(slide.get("transition", "")).strip()
-            self.set_notes(handle.path, notes + ("\nTransition: " + transition if transition else ""))
+            self.set_notes(handle.path, notes_with_context(slide))
         self.set_root(handle.path, root)
         changes.extend({"file": handle.path, "slide": output_index, **image} for image in image_reports)
         return {"fit": reports, "changes": changes}
@@ -757,8 +807,11 @@ class DeckPackage:
         ET.SubElement(geom, q(A, "avLst"))
         tree.append(pic)
         return {"change": "inserted native image with aspect-preserving contain", "reason": f"source image {path.name}",
-                "image": str(path), "media_part": media_part, "source_width": width_px, "source_height": height_px,
+                "image": str(path), "media_part": media_part, "embed": rid,
+                "source_sha256": sha256(path.read_bytes()), "source_width": width_px, "source_height": height_px,
                 "source_ratio": fitted["source_ratio"], "placed_ratio": fitted["placed_ratio"],
+                "container_x": geometry["x"], "container_y": geometry["y"],
+                "container_cx": geometry["cx"], "container_cy": geometry["cy"],
                 "x": geometry["x"] + fitted["x_offset_emu"], "y": geometry["y"] + fitted["y_offset_emu"],
                 "cx": fitted["width_emu"], "cy": fitted["height_emu"]}
 
@@ -778,7 +831,8 @@ class DeckPackage:
                     if rel.get("Type") == R + "/theme":
                         masters[part]["theme"] = resolve_target(part, rel.get("Target", ""))
         layouts = {}
-        for part in sorted((n for n in self.files if re.fullmatch(r"ppt/slideLayouts/slideLayout\d+\.xml", n)), key=natural_key):
+        ordered_layouts = self._layout_parts()
+        for layout_index, part in enumerate(ordered_layouts):
             root = self.root(part)
             csld = root.find("p:cSld", NS)
             master = None
@@ -787,6 +841,7 @@ class DeckPackage:
                 for rel in get_relationships(self.root(relname), R + "/slideMaster"):
                     master = resolve_target(part, rel.get("Target", ""))
             layouts[part] = {"name": csld.get("name", "") if csld is not None else "", "type": root.get("type", ""),
+                             "index": layout_index, "number": layout_index + 1,
                              "master": master, "placeholders": placeholder_entries(root, part, "layout")}
         themes = {}
         for part in sorted(n for n in self.files if re.fullmatch(r"ppt/theme/theme\d+\.xml", n)):

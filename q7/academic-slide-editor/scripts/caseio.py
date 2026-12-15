@@ -116,7 +116,10 @@ def _base_result(case_id: str) -> dict[str, Any]:
 
 
 def _known_key_value(key: str, base: dict[str, Any]) -> tuple[bool, Any]:
-    if key in base:
+    # Only engine-owned fixed keys take precedence. Additional keys may already
+    # contain neutral placeholders from initial_result and must still accept
+    # explicit, type-checked result_fields during finalization.
+    if key in FIXED_KEYS and key in base:
         return True, copy.deepcopy(base[key])
     aliases = {
         "status": "case_status", "parse_status": "parse",
@@ -130,9 +133,15 @@ def _known_key_value(key: str, base: dict[str, Any]) -> tuple[bool, Any]:
     return False, None
 
 
-def mirror_contract(contract: dict[str, Any], base: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """Mirror every contract root key while retaining engine-owned keys."""
+def mirror_contract(contract: dict[str, Any], base: dict[str, Any],
+                    supplied: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Mirror root keys and use only explicit Agent-supplied additional values.
+
+    Engine-owned status/artifact/evidence keys cannot be overridden by supplied
+    values. Additional values must be present and match the declared type.
+    """
     result = copy.deepcopy(base)
+    supplied = supplied if isinstance(supplied, dict) else {}
     missing: list[dict[str, str]] = []
     for key, exemplar in contract.items():
         known, value = _known_key_value(key, base)
@@ -147,10 +156,19 @@ def mirror_contract(contract: dict[str, Any], base: dict[str, Any]) -> tuple[dic
             result[key] = placeholder_for_type(kind)
             missing.append({"field": key, "reason": f"engine value does not match contract type {kind}"})
             continue
+        if key in supplied:
+            value = supplied[key]
+            empty_string = isinstance(value, str) and not value.strip()
+            if not empty_string and value is not None and (kind == "unknown" or schema_matches(value, kind)):
+                result[key] = copy.deepcopy(value)
+            else:
+                result[key] = placeholder_for_type(kind)
+                missing.append({"field": key, "reason": f"Agent-supplied result_fields value is empty or does not match contract type {kind}"})
+            continue
         result[key] = placeholder_for_type(kind)
         missing.append({
             "field": key,
-            "reason": "no safe domain-specific mapping for this additional contract key; retained original type instead of inventing content",
+            "reason": "no safe domain-specific mapping for this additional contract key; supply a source-grounded result_fields value of the declared type",
         })
     return result, missing
 
@@ -195,9 +213,10 @@ def initial_result(case: Any, case_path: Path, out_dir: Path, reason: str = "run
     return result
 
 
-def finalize_result(case: Any, case_path: Path, out_dir: Path, base: dict[str, Any]) -> dict[str, Any]:
+def finalize_result(case: Any, case_path: Path, out_dir: Path, base: dict[str, Any],
+                    contract_values: dict[str, Any] | None = None) -> dict[str, Any]:
     contract = output_contract(case)
-    mirrored, unmapped = mirror_contract(contract, base)
+    mirrored, unmapped = mirror_contract(contract, base, contract_values)
     existing = mirrored.setdefault("missing_information", [])
     if isinstance(existing, list):
         known = {(x.get("field"), x.get("reason")) for x in existing if isinstance(x, dict)}

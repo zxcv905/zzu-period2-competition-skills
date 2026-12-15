@@ -46,10 +46,13 @@ def validate(root: Path, require_github: bool = False) -> tuple[list[str], list[
             if set(fields) != {"name", "description"} or len(fields) != 2:
                 problems.append(f"frontmatter must contain only name and description; found {fields}")
             name = re.search(r"^name:\s*([^\n]+)$", match.group(1), re.M)
-            if not name or name.group(1).strip() != root.name:
-                problems.append("frontmatter name must equal package directory name")
+            if not name or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name.group(1).strip()):
+                problems.append("frontmatter name must be a lowercase hyphenated slug")
+            description = re.search(r"^description:\s*(\S.*)$", match.group(1), re.M)
+            if not description:
+                problems.append("frontmatter description must be a non-empty single-line scalar")
     required = ["runtime.md", "references/method.md", "references/runtime.md", "scripts/run_case.py", "scripts/diagram_engine.py",
-                "scripts/domain.json", "examples/synthetic_case.json", "examples/synthetic_task.md",
+                "scripts/svg_edit.py", "scripts/domain.json", "examples/synthetic_case.json", "examples/synthetic_task.md",
                 "examples/synthetic_graph.json", "examples/synthetic_source.md", "examples/EXPECTED.md"]
     for rel in required:
         if not (root / rel).is_file():
@@ -170,7 +173,7 @@ def smoke(root: Path) -> dict[str, object]:
         base = config.get("artifact_base", "figure")
         svg, pdf, png = (out / f"{base}.svg"), (out / f"{base}.pdf"), (out / f"{base}.png")
         real = (result.get("case_status") == "complete" and svg.is_file() and pdf.read_bytes()[:5] == b"%PDF-" and
-                png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and len(png.read_bytes()) > 500)
+                png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and len(png.read_bytes()) >= 1024)
         return {"result": "pass" if real else "fail", "case_status": result.get("case_status"),
                 "real_svg_pdf_png": real, **detail}
 

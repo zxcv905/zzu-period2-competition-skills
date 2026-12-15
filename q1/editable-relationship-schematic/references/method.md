@@ -30,12 +30,20 @@ Relative paths resolve from the case directory first and then the graph-spec dir
 
 | `source.type` | Required fields | Mechanical check |
 |---|---|---|
-| `text_quote` | `quote`, optional positive `page` | Exact match in UTF-8 text; PDF uses `pdftotext`, page-scoped when given, and allows whitespace-normalized line-wrap matching while preserving the quote verbatim |
+| `text_quote` | `quote`, optional positive `page`, optional positive `line`/`line_end` | Exact match in UTF-8 text; optional line ranges are checked against the extracted page/text. PDF uses `pdftotext` and allows whitespace-normalized line-wrap matching while preserving the quote verbatim |
 | `table_cell` | `row` (1-based data row), `column`, `value` | Exact CSV cell value and header |
-| `visual_region` | positive `page`, `bbox:[x,y,width,height]` | Source identity/hash and locator validity; the Agent still interprets the figure |
+| `visual_region` | positive `page`, `bbox:[x,y,width,height]` | Source/hash, page/frame and in-bounds region. PDF bbox units are PDF points and page dimensions come from `pdfinfo -box`; raster bbox units are pixels in the declared frame. The Agent still interprets the figure |
 | `editable_source` | `element_id` | Editable source path/hash plus the original element ID |
 
-Missing files/hashes, mismatched cells/quotes or unverifiable semantics cannot be hidden by rendering. Path, page/locator and actual hash are copied to `result.json` sources/evidence.
+Missing files/hashes, mismatched cells/quotes or unverifiable semantics cannot be hidden by rendering. Path, page/line/cell/region and actual hash are copied to `result.json` sources/evidence. For text-backed titles, regions, nodes, annotations and legend labels, the label must also occur in its own located quote after case/whitespace-normalized comparison; table-backed labels must exactly match the located cell. Output strings remain verbatim. Visual/editable locators cannot mechanically certify label semantics and still need Agent review.
+
+## Source-preserving `edit.json`
+
+Use this branch only for a requested exact text change to a supplied SVG; do not redraw it. Root fields are `schema_version: source-preserving-svg-edit/1.0`, `domain: q1`, `original_source_id`, `sources`, `operations` and optional `dpi`. Register the original SVG and every instruction/source with actual SHA-256.
+
+Each operation is `{id,target_element_id,old_text,new_text,source}`. The target must be an existing unique SVG `<text>` or `<tspan>` ID. Its original `itertext()` must equal `old_text` exactly, and `new_text` must occur in its own source quote or exactly match its source table cell. All operations and sources must pass before any mutation. Only leaf text or unidentified leaf tspan children are supported; nested/identified children, attribute edits, geometry edits, DTD/entities and duplicate source IDs are refused rather than approximated.
+
+The engine writes `original.svg`, `edit_plan.json`, `edit_audit.json`, a newly serialized `figure.svg` and fresh PDF/PNG. The audit compares the namespace-aware XML DOM with only approved target subtrees masked, plus ordered non-target IDs; this is a semantic non-target preservation check, not a byte-identity claim. Complex CSS/renderer support, layout fit and scientific meaning still require preview review.
 
 ## Relationship grammar
 
@@ -56,7 +64,7 @@ Missing files/hashes, mismatched cells/quotes or unverifiable semantics cannot b
 ## Routes and geometry
 
 - `straight`: center-to-center geometry trimmed at both shape boundaries.
-- `orthogonal`: set `orientation: horizontal` (first segment horizontal) or `vertical`; optional numeric `mid` chooses the middle coordinate. Collinear duplicate points are removed.
+- `orthogonal`: set `orientation: horizontal` (first segment horizontal) or `vertical`; optional numeric `mid` chooses the middle coordinate. Consecutive duplicate points are removed.
 - `explicit`: supply nonempty `waypoints: [{x,y},...]` in travel order. Waypoints inside endpoint shapes fail.
 
 Source and target interfaces, when present, replace ray endpoints with exact side/offset points. Analytic ray/binary intersection supports all four node shapes; interface points and path `d` use the same coordinates. `layout_check.json` records points, endpoint errors and label boxes.
@@ -69,4 +77,4 @@ Q1 requires at least one node and one explicit relation but does not impose biol
 
 ## Limits
 
-Text overflow is a font-metric estimate, not a full SVG browser layout engine. Ellipse/rounded collision polygons are fine approximations, while endpoint calculations are analytic. Self-loops are rejected; use two distinct source-state nodes or another tool. The exporter is SVG/PDF/PNG, not draw.io. No semantic fact can be marked correct merely because this file's checks pass.
+Text overflow is a font-metric estimate, not a full SVG browser layout engine. Ellipse/rounded collision outlines use polygon approximations, while endpoint calculations are analytic. Self-loops are rejected; use two distinct source-state nodes or another tool. The exporter is SVG/PDF/PNG, not draw.io. Source-preserving edit is intentionally text-only and does not auto-fit a longer replacement or rewrite arrows/attributes. No semantic fact can be marked correct merely because this file's checks pass.

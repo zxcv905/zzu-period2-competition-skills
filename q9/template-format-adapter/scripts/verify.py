@@ -13,9 +13,11 @@ import subprocess
 import zipfile
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
 
 from evidence import evidence_coverage_by_role, evidence_for_slide, normalize_text
-from ooxml import A, NS, P, DeckPackage, all_shapes, direct_geometry, shape_placeholder, shape_text
+from ooxml import (A, NS, P, R, DeckPackage, all_shapes, direct_geometry, rels_part,
+                   resolve_target, shape_placeholder, shape_text)
 
 BACKUP_ROLES = {"backup", "qa_backup", "appendix", "问答", "备用"}
 ALLOWED_STRENGTH = {"strong", "moderate", "weak", "speculative", "强", "中", "弱", "推测"}
@@ -70,13 +72,23 @@ def validate_spec(spec: dict[str, Any], constraints: dict[str, Any], domain: str
     if not isinstance(slides, list) or not slides:
         return ["deck_spec must contain a non-empty slides (or outline + pages) list"]
     claims: dict[str, int] = {}
+    page_identities: dict[int, int] = {}
     for index, slide in enumerate(slides, 1):
         if not isinstance(slide, dict):
             errors.append(f"slide {index}: expected object")
             continue
         if slide.get("action") == "preserve" and not slide.get("claim"):
             continue
-        for field in ("role", "claim", "notes", "transition"):
+        raw_page = slide.get("page", index)
+        if not isinstance(raw_page, int) or isinstance(raw_page, bool) or raw_page < 1:
+            errors.append(f"slide {index}: page must be a positive integer for evidence mapping")
+        else:
+            if raw_page in page_identities:
+                errors.append(f"slide {index}: page identity duplicates slide {page_identities[raw_page]}")
+            page_identities[raw_page] = index
+            if domain in ("q6", "q9") and str(spec.get("mode", "scratch")) not in ("edit",) and raw_page != index:
+                errors.append(f"slide {index}: {domain.upper()} page identity must match authored output order ({index}), got {raw_page}")
+        for field in ("role", "claim", "notes", "transition"): 
             if not normalize_text(slide.get(field)):
                 errors.append(f"slide {index}: {field} is required")
         claim_key = normalize_text(slide.get("claim")).casefold()
@@ -94,6 +106,8 @@ def validate_spec(spec: dict[str, Any], constraints: dict[str, Any], domain: str
         images = slots.get("images", []) if isinstance(slots, dict) else []
         if images and not isinstance(images, list):
             errors.append(f"slide {index}: slots.images must be a list")
+        elif isinstance(images, list) and any(not isinstance(image, dict) for image in images):
+            errors.append(f"slide {index}: every slots.images item must be an object")
     errors.extend(evidence_coverage_by_role(slides, domain))
     scope = constraints.get("slide_count_scope", "total")
     counted = [s for s in slides if scope == "total" or not is_backup(s)] if isinstance(slides, list) else []
@@ -229,76 +243,184 @@ def check_placeholder_roundtrip(package: DeckPackage, spec: dict[str, Any], buil
         if slide is None or slide.get("action") in ("preserve",) or slide.get("preserve_content"):
             continue
         root = package.root(handle.path)
-        slots = slide.get("slots", {})
+        slots = slide.get("slots", {}) if isinstance(slide.get("slots"), dict) else {}
+        ph_map = slide.get("placeholders", {}) if isinstance(slide.get("placeholders"), dict) else {}
+        selected: dict[str, ET.Element] = {}
+        for semantic, expected_types in (("title", ("title", "ctrTitle")), ("body", ("body", "obj", "subTitle"))):
+            raw_idx = ph_map.get(semantic, slots.get(semantic + "_placeholder_idx"))
+            candidates = []
+            for shape in all_shapes(root):
+                if shape.find("p:txBody", NS) is None:
+                    continue
+                ph = shape_placeholder(shape)
+                if ph is None:
+                    continue
+                if raw_idx not in (None, "") and str(ph["idx"]) != str(raw_idx):
+                    continue
+                if raw_idx in (None, "") and ph["type"] not in expected_types:
+                    continue
+                candidates.append(shape)
+            if len(candidates) != 1:
+                errors.append(f"slide {index}: {semantic} placeholder idx={raw_idx!r} resolved to {len(candidates)} shapes")
+                continue
+            shape = candidates[0]
+            actual_ph = shape_placeholder(shape) or {}
+            if actual_ph.get("type") not in expected_types:
+                errors.append(f"slide {index}: {semantic} idx={raw_idx!r} resolved to wrong type {actual_ph.get('type')!r}")
+            selected[semantic] = shape
         title = normalize_text(slots.get("title", slide.get("claim")))
-        title_shape = None
-        body_shape = None
-        for shape in all_shapes(root):
-            ph = shape_placeholder(shape)
-            if ph and ph["type"] in ("title", "ctrTitle") and title_shape is None:
-                title_shape = shape
-            if ph and ph["type"] in ("body", "obj", "subTitle") and body_shape is None:
-                body_shape = shape
-        if title_shape is None or normalize_text(title) not in normalize_text(shape_text(title_shape)):
+        if "title" not in selected or normalize_text(title) not in normalize_text(shape_text(selected["title"])):
             errors.append(f"slide {index}: title placeholder roundtrip failed")
         body_value = slots.get("body", [])
-        expected_body = body_value if isinstance(body_value, list) else [body_value]
+        expected_body = list(body_value) if isinstance(body_value, list) else [body_value]
         claim = str(slide.get("claim", ""))
         if claim and claim not in str(title) and not any(claim in str(item) for item in expected_body):
             expected_body.insert(0, claim)
-        actual_body = normalize_text(shape_text(body_shape)) if body_shape is not None else ""
-        if body_shape is None or any(normalize_text(item) not in actual_body for item in expected_body if normalize_text(item)):
+        actual_body = normalize_text(shape_text(selected["body"])) if "body" in selected else ""
+        if "body" not in selected or any(normalize_text(item) not in actual_body for item in expected_body if normalize_text(item)):
             errors.append(f"slide {index}: body placeholder roundtrip failed")
+        layout = package._layout_for_slide(handle.path)
+        if not layout or layout not in package.files:
+            errors.append(f"slide {index}: slide-to-layout relationship missing")
+        elif build_report.get("source_slide_count") == 0 and slide.get("layout") not in (None, ""):
+            try:
+                if package._layout_part(slide.get("layout")) != layout:
+                    errors.append(f"slide {index}: inherited layout differs from requested {slide.get('layout')!r}")
+            except (KeyError, IndexError, ValueError) as exc:
+                errors.append(f"slide {index}: requested layout cannot be resolved: {exc}")
         notes = normalize_text(package.notes_text(handle.path))
         if normalize_text(slide.get("notes")) not in notes:
             errors.append(f"slide {index}: notes roundtrip failed")
-    return {"check": "placeholder and notes write/readback", "result": "pass" if not errors else "fail",
-            "detail": "; ".join(errors) or "native placeholder idx/type/name retained; title and notes text round-tripped"}
+        if "Transition: " + normalize_text(slide.get("transition")) not in notes:
+            errors.append(f"slide {index}: transition roundtrip failed")
+        if spec.get("domain") in ("q6", "q9") and "Evidence:" not in notes:
+            errors.append(f"slide {index}: source-locator cue missing from speaker notes")
+    return {"check": "placeholder idx/type, layout inheritance, notes and evidence readback", "result": "pass" if not errors else "fail",
+            "detail": "; ".join(errors) or "title/body idx and type, slide-layout relationship, notes, evidence and transition round-tripped"}
 
 
 def check_images(package: DeckPackage, build_report: dict[str, Any]) -> dict[str, Any]:
     image_changes = [item for item in build_report.get("changes", []) if "source_ratio" in item]
     errors = []
+    inspection = package.inspect()
+    by_slide = {record["slide"]: record for record in inspection.get("slides", [])}
     for item in image_changes:
-        if abs(item["source_ratio"] - item["placed_ratio"]) / item["source_ratio"] > 0.01:
-            errors.append(f"slide {item.get('slide')}: image ratio changed")
-    return {"check": "image existence and aspect-preserving contain", "result": "pass" if not errors else "fail",
-            "detail": "; ".join(errors) or f"checked {len(image_changes)} inserted images; contain=min(container/image), no stretching"}
+        number = item.get("slide")
+        source_ratio = float(item["source_ratio"])
+        if source_ratio <= 0 or abs(source_ratio - float(item["placed_ratio"])) / source_ratio > 0.01:
+            errors.append(f"slide {number}: image ratio changed")
+        media_part = item.get("media_part")
+        if media_part not in package.files:
+            errors.append(f"slide {number}: embedded media part missing: {media_part}")
+        elif item.get("source_sha256") and hashlib.sha256(package.files[media_part]).hexdigest() != item["source_sha256"]:
+            errors.append(f"slide {number}: embedded media bytes differ from the supplied source image")
+        record = by_slide.get(number, {})
+        matches = [image for image in record.get("images", []) if image.get("embed") == item.get("embed")]
+        if len(matches) != 1:
+            errors.append(f"slide {number}: authored image relationship {item.get('embed')} readback count={len(matches)}")
+            continue
+        geometry = matches[0].get("geometry") or {}
+        for key in ("x", "y", "cx", "cy"):
+            if geometry.get(key) != item.get(key):
+                errors.append(f"slide {number}: placed image {key} differs from contain report")
+        if geometry.get("cx", 0) <= 0 or geometry.get("cy", 0) <= 0 or abs(geometry["cx"] / geometry["cy"] - source_ratio) / source_ratio > 0.01:
+            errors.append(f"slide {number}: actual PPTX image geometry is stretched")
+        if geometry.get("cx", 0) > item.get("container_cx", 0) or geometry.get("cy", 0) > item.get("container_cy", 0):
+            errors.append(f"slide {number}: actual image exceeds its container")
+        relname = rels_part(str(item.get("file", "")))
+        if relname not in package.files:
+            errors.append(f"slide {number}: slide relationship part missing")
+        else:
+            targets = [resolve_target(str(item.get("file")), rel.get("Target", "")) for rel in package.root(relname)
+                       if rel.get("Id") == item.get("embed") and rel.get("Type") == R + "/image"]
+            if targets != [media_part]:
+                errors.append(f"slide {number}: image relationship does not resolve to authored media")
+    if build_report.get("mode") != "edit":
+        expected: dict[Any, set[Any]] = {}
+        for item in image_changes:
+            expected.setdefault(item.get("slide"), set()).add(item.get("embed"))
+        for handle, slide, index in build_report.get("assignments", []):
+            if slide is None or slide.get("action") == "preserve":
+                continue
+            actual = {image.get("embed") for image in by_slide.get(index, {}).get("images", []) if image.get("embed")}
+            if actual != expected.get(index, set()):
+                errors.append(f"slide {index}: template/sample pictures differ from image-specific authored evidence set")
+    return {"check": "image source bytes, relationships, actual aspect contain and per-slide provenance", "result": "pass" if not errors else "fail",
+            "detail": "; ".join(errors) or f"checked {len(image_changes)} inserted images against native PPTX readback; exact source bytes and no stretching"}
+
+
+def check_no_autofit_and_font_floor(package: DeckPackage, build_report: dict[str, Any]) -> dict[str, Any]:
+    errors = []
+    for handle, slide, index in build_report.get("assignments", []):
+        if slide is None or slide.get("action") == "preserve" or slide.get("preserve_content"):
+            continue
+        root = package.root(handle.path)
+        for shape in all_shapes(root):
+            bodypr = shape.find("./p:txBody/a:bodyPr", NS)
+            if bodypr is None:
+                continue
+            ph = shape_placeholder(shape) or {}
+            if ph.get("type") not in ("title", "ctrTitle", "body", "obj", "subTitle"):
+                continue
+            if bodypr.find("a:normAutofit", NS) is not None or bodypr.find("a:spAutoFit", NS) is not None:
+                errors.append(f"slide {index}: auto-fit remains on authored placeholder idx={ph.get('idx')}")
+            if bodypr.find("a:noAutofit", NS) is None:
+                errors.append(f"slide {index}: authored placeholder idx={ph.get('idx')} lacks explicit noAutofit")
+    for fit in build_report.get("fit", []):
+        if float(fit.get("shrink_pt", 0)) > 4.0 + 1e-6 or float(fit.get("size_pt", 0)) + 1e-6 < float(fit.get("minimum_pt", 0)):
+            errors.append(f"slide {fit.get('slide')} {fit.get('placeholder')}: font floor or 4pt shrink limit violated")
+    return {"check": "native noAutofit, minimum font and maximum 4pt reduction", "result": "pass" if not errors else "fail",
+            "detail": "; ".join(errors) or "authored placeholders contain explicit noAutofit; font floor and shrink history verified"}
 
 
 def check_batch_format(package: DeckPackage, build_report: dict[str, Any], domain: str) -> dict[str, Any]:
     if domain != "q9":
         return {"check": "batch title/footer consistency", "result": "pass", "detail": "not Q9; template parts still retained"}
-    groups: dict[str, list[dict[str, Any]]] = {}
-    footer_errors = []
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    errors = []
     for handle, slide, index in build_report.get("assignments", []):
         if slide is None or slide.get("action") == "preserve":
             continue
         root = package.root(handle.path)
         layout = package._layout_for_slide(handle.path) or ""
+        if not layout:
+            errors.append(f"slide {index}: no inherited layout for batch consistency grouping")
         for shape in all_shapes(root):
             ph = shape_placeholder(shape)
             if not ph:
                 continue
-            if ph["type"] in ("title", "ctrTitle"):
+            kind = "title" if ph["type"] in ("title", "ctrTitle") else ph["type"]
+            if kind not in ("title", "ftr", "sldNum", "dt"):
+                continue
+            try:
+                geometry = package.placeholder_geometry(handle.path, root, shape)
+            except (KeyError, ValueError) as exc:
+                geometry = direct_geometry(shape)
+                errors.append(f"slide {index}: {kind} geometry inheritance unresolved: {exc}")
+            groups.setdefault((layout, kind), []).append({"slide": index, "geometry": geometry})
+            if kind == "title":
                 sizes = [int(node.get("sz")) / 100 for node in shape.findall(".//a:rPr", NS) if node.get("sz")]
+                groups[(layout, kind)][-1]["sizes"] = sizes
                 run_fonts = [node.get("typeface") for node in shape.findall(".//a:rPr/a:latin", NS)]
                 if run_fonts:
-                    footer_errors.append(f"slide {index}: title run overrides theme font")
-                groups.setdefault(layout, []).append({"slide": index, "geometry": direct_geometry(shape), "sizes": sizes})
-    mismatches = []
-    for layout, titles in groups.items():
-        if len(titles) < 2:
+                    errors.append(f"slide {index}: title run overrides theme font")
+    # Two screen pixels at 96 DPI, expressed in EMU, is the documented tolerance.
+    tolerance = 19050
+    for (layout, kind), records in groups.items():
+        if len(records) < 2:
             continue
-        first = titles[0]
-        for item in titles[1:]:
-            if item["geometry"] != first["geometry"]:
-                mismatches.append(f"slides {first['slide']}/{item['slide']} title boxes differ")
-            if item["sizes"] != first["sizes"]:
-                mismatches.append(f"slides {first['slide']}/{item['slide']} title sizes differ")
-    errors = mismatches + footer_errors
-    return {"check": "Q9 batch title geometry/font/theme consistency", "result": "pass" if not errors else "fail",
-            "detail": "; ".join(errors) or f"checked {sum(len(v) for v in groups.values())} titles by inherited layout; no theme-font run override"}
+        first = records[0]
+        for item in records[1:]:
+            left, right = first.get("geometry"), item.get("geometry")
+            if left is None or right is None:
+                if left != right:
+                    errors.append(f"slides {first['slide']}/{item['slide']} {kind} boxes differ")
+            elif any(abs(left[key] - right[key]) > tolerance for key in ("x", "y", "cx", "cy")):
+                errors.append(f"slides {first['slide']}/{item['slide']} {kind} boxes differ by more than 2px")
+            if kind == "title" and item.get("sizes") != first.get("sizes"):
+                errors.append(f"slides {first['slide']}/{item['slide']} title sizes differ")
+    return {"check": "Q9 whole-deck title/footer/page-number geometry, font and theme consistency", "result": "pass" if not errors else "fail",
+            "detail": "; ".join(errors) or f"checked {sum(len(v) for v in groups.values())} title/footer/page-number placeholders by inherited layout; tolerance=2px"}
 
 
 def per_slide_diff(original_path: Path | None, output_package: DeckPackage, spec: dict[str, Any], build_report: dict[str, Any]) -> list[dict[str, Any]]:

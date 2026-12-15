@@ -22,13 +22,15 @@ from typing import Any
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape, quoteattr
 
-SCHEMA_VERSION = "source-constrained-graph/1.0"
+from visual_encodings import prepare_visual_spec
+
+SCHEMA_VERSION = "source-constrained-graph/2.0"
 RELATIONS: dict[str, dict[str, Any]] = {
     "activation": {"stroke": "#2166ac", "width": 2.4, "dash": None, "marker": "arrow"},
     "inhibition": {"stroke": "#b2182b", "width": 2.4, "dash": None, "marker": "inhibition"},
     "bind": {"stroke": "#7b3294", "width": 2.5, "dash": None, "marker": "bind"},
-    "modify": {"stroke": "#008837", "width": 2.3, "dash": "7 3 2 3", "marker": "diamond"},
-    "transport": {"stroke": "#008c95", "width": 3.2, "dash": "10 5", "marker": "arrow"},
+    "modify": {"stroke": "#008837", "width": 2.3, "dash": "7 3 2 3", "marker": "arrow"},
+    "transport": {"stroke": "#008c95", "width": 3.2, "dash": "10 5", "marker": "open_arrow"},
     "flow": {"stroke": "#d95f02", "width": 3.0, "dash": None, "marker": "arrow"},
     "sequence": {"stroke": "#404040", "width": 2.3, "dash": "4 3", "marker": "open_arrow"},
     "association": {"stroke": "#666666", "width": 2.0, "dash": "2 4", "marker": "square"},
@@ -556,11 +558,15 @@ class SourceVerifier:
         if kind == "text_quote":
             quote = locator.get("quote")
             page = locator.get("page")
+            line = locator.get("line")
             if not isinstance(quote, str) or not quote:
                 issues.append(make_issue("source_quote", "text_quote locator needs a non-empty quote", element_id))
                 evidence["verification"] = {"result": "fail"}
             elif page is not None and (not isinstance(page, int) or isinstance(page, bool) or page < 1):
                 issues.append(make_issue("source_page", "source page must be a positive integer", element_id))
+                evidence["verification"] = {"result": "fail"}
+            elif line is not None and (not isinstance(line, int) or isinstance(line, bool) or line < 1):
+                issues.append(make_issue("source_line", "plain-text source line must be a positive integer", element_id))
                 evidence["verification"] = {"result": "fail"}
             else:
                 text, error = self._text(source_id, registered, page)
@@ -568,9 +574,23 @@ class SourceVerifier:
                     issues.append(make_issue("source_quote_unverified", error or "quote could not be checked", element_id, "needs_review"))
                     evidence["verification"] = {"result": "needs_review", "detail": error}
                 elif quote in text:
-                    evidence["verification"] = {"result": "pass", "match": "exact"}
+                    match_index = text.index(quote)
+                    if path.suffix.lower() != ".pdf" and line is not None and "\n" not in quote:
+                        lines = text.splitlines(keepends=True)
+                        if line <= len(lines):
+                            local_index = lines[line - 1].find(quote)
+                            if local_index >= 0:
+                                match_index = sum(len(value) for value in lines[:line - 1]) + local_index
+                    actual_line = text[:match_index].count("\n") + 1
+                    actual_end_line = actual_line + quote.count("\n")
+                    if path.suffix.lower() != ".pdf" and line is not None and line != actual_line:
+                        issues.append(make_issue("source_line_mismatch", f"quote begins at plain-text line {actual_line}, not declared line {line}", element_id,
+                                                 actual_line=actual_line, declared_line=line))
+                        evidence["verification"] = {"result": "fail", "match": "exact_text_wrong_line", "line": actual_line, "end_line": actual_end_line}
+                    else:
+                        evidence["verification"] = {"result": "pass", "match": "exact", "line": actual_line, "end_line": actual_end_line}
                 elif path.suffix.lower() == ".pdf" and normalized_space(quote) in normalized_space(text):
-                    evidence["verification"] = {"result": "pass", "match": "PDF whitespace-normalized; quote preserved verbatim in evidence"}
+                    evidence["verification"] = {"result": "pass", "match": "PDF whitespace-normalized; quote preserved verbatim in evidence", "page": page}
                 else:
                     issues.append(make_issue("source_quote_mismatch", "quote does not occur in the located source text/page", element_id))
                     evidence["verification"] = {"result": "fail", "match": "not_found"}
@@ -668,6 +688,8 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
     if not isinstance(spec, dict):
         return {"issues": [make_issue("spec_type", "graph spec root must be an object")], "geometry": geometry,
                 "evidence": [], "sources": [], "domain_checks": [], "text_metric_method": meter.method}
+    spec, legend_entries, visual_issues = prepare_visual_spec(spec)
+    issues.extend(visual_issues)
     if spec.get("schema_version") != SCHEMA_VERSION:
         issues.append(make_issue("schema_version", f"schema_version must be {SCHEMA_VERSION!r}"))
     expected_domain = config.get("domain")
@@ -687,6 +709,7 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
     seen: dict[str, str] = {}
     registry: dict[str, dict[str, Any]] = {}
     element_sources: list[tuple[str, str, str, Any]] = []
+    data_value_expectations: dict[str, tuple[float, Any]] = {}
 
     def register(item: dict[str, Any], kind: str, index: int, claim: str | None = None) -> str:
         raw_id = item.get("id")
@@ -707,11 +730,29 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
         register(region, "region", index, str(region.get("label", "")))
     for index, node in enumerate(nodes):
         register(node, "node", index, str(node.get("label", "")))
+        value_sources = node.get("value_sources", {})
+        values = node.get("values", {})
+        if isinstance(value_sources, dict):
+            for field, locator in value_sources.items():
+                value = values.get(field) if isinstance(values, dict) else None
+                evidence_id = f"{node.get('id')}:value:{field}"
+                element_sources.append((evidence_id, "data_value", f"{node.get('label')} {field}={value}", locator))
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                    data_value_expectations[evidence_id] = (float(value), locator)
         for port_index, interface in enumerate(node.get("interfaces", []) if isinstance(node.get("interfaces", []), list) else []):
             if isinstance(interface, dict):
                 register(interface, "interface", port_index, f"interface {interface.get('id')} of {node.get('id')}")
     for index, edge in enumerate(edges):
-        register(edge, "edge", index, f"{edge.get('src')} {edge.get('kind')} {edge.get('dst')} {edge.get('label', '')}".strip())
+        register(edge, "edge", index, f"{edge.get('src')} {edge.get('kind')} {edge.get('dst')} {edge.get('label', edge.get('modification', ''))}".strip())
+        value_sources = edge.get("value_sources", {})
+        values = edge.get("values", {})
+        if isinstance(value_sources, dict):
+            for field, locator in value_sources.items():
+                value = values.get(field) if isinstance(values, dict) else None
+                evidence_id = f"{edge.get('id')}:value:{field}"
+                element_sources.append((evidence_id, "data_value", f"{edge.get('id')} {field}={value}", locator))
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                    data_value_expectations[evidence_id] = (float(value), locator)
     for index, annotation in enumerate(annotations):
         register(annotation, "annotation", index, str(annotation.get("text", "")))
     title = spec.get("title")
@@ -722,25 +763,18 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
     else:
         register(title, "title", 0, str(title.get("text", "")))
     legend = spec.get("legend")
-    legend_items: list[dict[str, Any]] = []
+    legend_items: list[dict[str, Any]] = legend_entries
     if legend is not None:
         if not isinstance(legend, dict):
             issues.append(make_issue("legend_type", "legend must be an object", "legend"))
             legend = None
         else:
             register(legend, "legend", 0, str(legend.get("title", "Legend")))
-            raw_items = legend.get("items", [])
-            if not isinstance(raw_items, list):
-                issues.append(make_issue("legend_items_type", "legend.items must be an array", legend.get("id")))
-                raw_items = []
-            for index, item in enumerate(raw_items):
-                if not isinstance(item, dict):
-                    issues.append(make_issue("legend_item_type", f"legend item {index} must be an object", legend.get("id")))
-                    continue
-                legend_items.append(item)
-                register(item, "legend_item", index, str(item.get("label", "")))
     elif nodes or edges:
-        issues.append(make_issue("legend_missing", "a source-bound legend is required when graph elements are used", "legend"))
+        issues.append(make_issue("legend_missing", "a source-bound legend canvas is required when graph elements are used", "legend"))
+    encodings = spec.get("encodings", [])
+    for index, encoding in enumerate(encodings if isinstance(encodings, list) else []):
+        register(encoding, "encoding", index, str(encoding.get("label", "")))
     source_verifier = SourceVerifier(spec, case_dir, spec_path)
     issues.extend(source_verifier.issues)
     evidence: list[dict[str, Any]] = []
@@ -748,6 +782,26 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
         record, source_issues = source_verifier.evidence(element_id, kind, claim, locator)
         evidence.append(record)
         issues.extend(source_issues)
+    for record in evidence:
+        element_id = record.get("element_id")
+        if element_id not in data_value_expectations or record.get("verification", {}).get("result") != "pass":
+            continue
+        expected, locator = data_value_expectations[element_id]
+        raw = locator.get("quote") if isinstance(locator, dict) and locator.get("type") == "text_quote" else locator.get("value") if isinstance(locator, dict) and locator.get("type") == "table_cell" else None
+        tokens = re.findall(r"(?<![A-Za-z0-9_.])[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?", raw) if isinstance(raw, str) else []
+        numeric_match = False
+        for token in tokens:
+            try:
+                if math.isclose(float(token), expected, rel_tol=0.0, abs_tol=1e-12):
+                    numeric_match = True
+                    break
+            except ValueError:
+                pass
+        if not numeric_match:
+            issues.append(make_issue("q3_data_value_evidence", f"numeric value {expected:g} does not occur in its exact data-value source locator", str(element_id), expected=expected, locator_text=raw))
+            record["verification"] = {"result": "fail", "detail": "source locator resolved, but its numeric value does not match the encoded value"}
+        else:
+            record["verification"]["numeric_value_match"] = expected
     source_by_id = {item["source_id"]: item for item in source_verifier.records}
     for record in evidence:
         locator = record.get("source")
@@ -820,6 +874,13 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
         if parent is not None:
             if parent not in region_map:
                 issues.append(make_issue("parent_reference", f"unknown parent region {parent!r}", nid))
+            elif node.get("membrane_span") is True:
+                px, py, pw, ph = bbox(region_map[parent])
+                spans_both = y < py - 0.01 and y + h > py + ph + 0.01
+                within_sides = x >= px - 0.01 and x + w <= px + pw + 0.01
+                if not spans_both or not within_sides:
+                    issues.append(make_issue("membrane_span_geometry", "membrane_span node must cross both membrane boundaries while staying within its lateral limits", nid,
+                                             parent=parent, node_box=[x, y, w, h], membrane_box=[px, py, pw, ph]))
             elif not box_inside((x, y, w, h), bbox(region_map[parent])):
                 issues.append(make_issue("parent_containment", f"node is not contained by parent {parent!r}", nid,
                                          parent=parent, node_box=[x, y, w, h], parent_box=list(bbox(region_map[parent]))))
@@ -945,6 +1006,8 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
             issues.append(make_issue("cross_region_flag", "cross_region:true contradicts actual endpoint parent regions", eid,
                                      src_region=src_parent, dst_region=dst_parent))
         geometry["edges"][eid] = routed
+        if config.get("domain") == "q3" and kind == "modify" and edge.get("label") is None and isinstance(edge.get("modification"), str):
+            edge["label"] = edge["modification"]
         if edge.get("label") is not None:
             label = edge.get("label")
             if not isinstance(label, str) or not label:
@@ -1002,7 +1065,11 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
         category = node.get("category")
         if not isinstance(category, str) or not category:
             continue
-        signature = [node.get("shape"), node.get("fill", "#edf3f8"), node.get("stroke", "#334e68"), number(node.get("stroke_width"), 1.6)]
+        encoded_channels = set(node.get("_encoded_channels", [])) if isinstance(node.get("_encoded_channels"), list) else set()
+        signature = [node.get("shape"),
+                     "data-driven" if "fill" in encoded_channels else node.get("fill", "#edf3f8"),
+                     node.get("stroke", "#334e68"),
+                     "data-driven" if "stroke_width" in encoded_channels else number(node.get("stroke_width"), 1.6)]
         category_styles.setdefault(category, []).append({"node": node.get("id"), "signature": signature})
     for category, styled_nodes in sorted(category_styles.items()):
         signatures = {json.dumps(item["signature"], ensure_ascii=False) for item in styled_nodes}
@@ -1021,25 +1088,32 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
                                      box=[x, y, w, height]))
         add_text(lid, "legend_title", str(legend.get("title", "Legend")), (x + 10, y + 8, max(0, w - 20), 25), int(number(legend.get("font_size"), 15)), align="left")
         for index, item in enumerate(legend_items):
-            element_type, category = item.get("element_type"), item.get("category")
+            entry_type, category = item.get("entry_type"), item.get("category")
             iid = str(item.get("id"))
-            key = (str(element_type), str(category))
-            if element_type not in ("node", "edge") or not isinstance(category, str) or not category:
-                issues.append(make_issue("legend_mapping", "legend item needs element_type=node|edge and exact category/kind", iid))
-            elif key in mapped:
-                issues.append(make_issue("legend_duplicate", f"duplicate legend mapping {key}", iid))
+            if entry_type in ("node_category", "edge_kind"):
+                element_type = "node" if entry_type == "node_category" else "edge"
+                key = (element_type, str(category))
+                if key in mapped:
+                    issues.append(make_issue("legend_duplicate", f"duplicate generated legend mapping {key}", iid))
+                else:
+                    mapped.add(key)
+                    count = sum(1 for value in (nodes if element_type == "node" else edges)
+                                if value.get("category" if element_type == "node" else "kind") == category)
+                    mappings.append({"legend_item_id": iid, "encoding_id": item.get("encoding_id"),
+                                     "element_type": element_type, "category": category,
+                                     "used": True, "element_count": count, "generated": True})
+                label = str(item.get("label", ""))
             else:
-                mapped.add(key)
-                used = category in (used_nodes if element_type == "node" else used_edges)
-                count = sum(1 for value in (nodes if element_type == "node" else edges)
-                            if value.get("category" if element_type == "node" else "kind") == category)
-                mappings.append({"legend_item_id": iid, "element_type": element_type, "category": category,
-                                 "used": used, "element_count": count})
-                if not used:
-                    issues.append(make_issue("legend_unused", f"legend maps unused {element_type} category {category!r}", iid))
+                low, high = item.get("domain", [0, 0])
+                label = f"{item.get('label', '')} ({item.get('unit', '')}) {low:g}–{high:g}"
+                mappings.append({"legend_item_id": iid, "encoding_id": item.get("encoding_id"),
+                                 "element_type": "data", "target": item.get("target"), "channel": item.get("channel"),
+                                 "field": item.get("field"), "domain": item.get("domain"), "range": item.get("range"),
+                                 "unit": item.get("unit"), "values": copy.deepcopy(item.get("values", [])), "generated": True})
             item_y = y + 42 + index * 32
-            add_text(iid, "legend_item", str(item.get("label", "")), (x + 58, item_y + 3, max(0, w - 70), 25), int(number(item.get("font_size"), 13)), align="left")
-        geometry["legend"] = {"box": [x, y, w, height], "mappings": mappings}
+            add_text(iid, "legend_item", label, (x + 68, item_y + 3, max(0, w - 80), 25), int(number(item.get("font_size"), 13)), align="left")
+        geometry["legend"] = {"box": [x, y, w, height], "mappings": mappings,
+                              "generated_from_encodings": True, "entries": copy.deepcopy(legend_items)}
         legend_box = (x, y, w, height)
         for node in nodes:
             if boxes_overlap(legend_box, bbox(node)):
@@ -1055,7 +1129,7 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
                     break
     required = {("node", value) for value in used_nodes} | {("edge", value) for value in used_edges}
     for element_type, category in sorted(required - mapped):
-        issues.append(make_issue("legend_missing_category", f"used {element_type} category {category!r} has no legend item", "legend",
+        issues.append(make_issue("legend_missing_category", f"used {element_type} category {category!r} has no generated legend row", "legend",
                                  element_type=element_type, category=category))
     domain_checks = validate_domain(spec, config, regions, nodes, edges, geometry, issues)
     return {
@@ -1064,6 +1138,7 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
         "text_metric_method": meter.method, "canvas": {"width": canvas_w, "height": canvas_h},
         "node_count": len(nodes), "edge_count": len(edges),
         "used_node_categories": sorted(used_nodes), "used_edge_kinds": sorted(used_edges),
+        "effective_spec": spec, "generated_legend_entries": legend_entries,
     }
 
 
@@ -1081,28 +1156,117 @@ def validate_domain(spec: dict[str, Any], config: dict[str, Any], regions: list[
         checks.append({"check": "Q1 generic relationship structure", "nodes": len(nodes), "edges": len(edges)})
     elif domain == "q3":
         allowed = set(config.get("entity_types", []))
-        invalid_entities = []
+        allowed_regions = set(config.get("region_types", []))
+        allowed_relations = set(config.get("relation_kinds", []))
+        region_map = {region.get("id"): region for region in regions if isinstance(region.get("id"), str)}
+        node_map = {node.get("id"): node for node in nodes if isinstance(node.get("id"), str)}
+        invalid_entities: list[str] = []
+        instances: dict[str, list[dict[str, Any]]] = {}
+        for region in regions:
+            rid = str(region.get("id"))
+            if region.get("region_type") not in allowed_regions:
+                issues.append(make_issue("q3_region_type", f"region_type {region.get('region_type')!r} is not declared/allowed", rid,
+                                         allowed=sorted(allowed_regions)))
         for node in nodes:
             entity_type = node.get("entity_type")
             nid = str(node.get("id"))
+            entity_id = node.get("entity_id")
             if entity_type not in allowed:
                 invalid_entities.append(nid)
-                issues.append(make_issue("q3_entity_type", f"biological entity_type {entity_type!r} is not declared/allowed", nid,
+                issues.append(make_issue("q3_entity_type", f"biological entity_type {entity_type!r} is not declared/allowed; compartments must be regions", nid,
                                          allowed=sorted(allowed)))
+            if entity_type == "compartment":
+                issues.append(make_issue("q3_compartment_as_node", "a compartment is a region, not a biological display node", nid))
+            if not isinstance(entity_id, str) or not ID_RE.fullmatch(entity_id):
+                issues.append(make_issue("q3_entity_id", "node needs a stable XML-safe entity_id distinct from its display-instance id", nid))
+            else:
+                instances.setdefault(entity_id, []).append(node)
+            if not isinstance(node.get("canonical_name"), str) or not node.get("canonical_name"):
+                issues.append(make_issue("q3_canonical_name", "node needs an exact source-bound canonical_name; labels alone are not identity", nid))
             if not isinstance(node.get("parent"), str):
                 issues.append(make_issue("q3_compartment", "biological entity needs an explicit parent compartment/region", nid))
+            if "membrane_span" in node and not isinstance(node.get("membrane_span"), bool):
+                issues.append(make_issue("q3_membrane_span_type", "membrane_span must be an explicit boolean when supplied", nid))
+            if node.get("membrane_span") is True:
+                parent = region_map.get(node.get("parent"))
+                if not parent or parent.get("region_type") != "membrane":
+                    issues.append(make_issue("q3_membrane_parent", "membrane_span instance must have a region_type=membrane parent", nid))
+            if entity_type == "gene" and node.get("italic") is not True:
+                issues.append(make_issue("q3_gene_style", "gene display instances require explicit italic:true; never infer this from spelling", nid))
+            if entity_type != "gene" and node.get("italic") is True:
+                issues.append(make_issue("q3_entity_style", "italic:true is reserved for explicit gene display instances in this grammar", nid))
+            if entity_type == "complex":
+                members = node.get("complex_members")
+                valid_members = isinstance(members, list) and bool(members)
+                total = 0
+                if valid_members:
+                    for member in members:
+                        if not isinstance(member, dict) or not isinstance(member.get("entity_id"), str) or not member.get("entity_id"):
+                            valid_members = False
+                            break
+                        stoichiometry = member.get("stoichiometry", 1)
+                        if not isinstance(stoichiometry, int) or isinstance(stoichiometry, bool) or stoichiometry < 1:
+                            valid_members = False
+                            break
+                        total += stoichiometry
+                if not valid_members or total < 2:
+                    issues.append(make_issue("q3_complex_members", "complex needs complex_members with entity_id/stoichiometry and total stoichiometry >=2", nid))
+        for entity_id, entity_nodes in instances.items():
+            types = {node.get("entity_type") for node in entity_nodes}
+            names = {node.get("canonical_name") for node in entity_nodes}
+            if len(types) != 1 or len(names) != 1:
+                issues.append(make_issue("q3_entity_identity_conflict", "one entity_id cannot change entity_type or canonical_name across display instances", entity_id,
+                                         types=sorted(map(str, types)), names=sorted(map(str, names))))
+            if len(entity_nodes) > 1:
+                states = [(node.get("state"), node.get("parent")) for node in entity_nodes]
+                if any(not isinstance(node.get("state"), str) or not node.get("state") for node in entity_nodes) or len(set(states)) != len(states):
+                    issues.append(make_issue("q3_instance_state", "multiple display instances of one entity need distinct explicit state/parent pairs", entity_id))
         for edge in edges:
             eid, kind = str(edge.get("id")), edge.get("kind")
+            if kind not in allowed_relations:
+                issues.append(make_issue("q3_relation_kind", f"Q3 relation kind {kind!r} is not one of activation/inhibition/bind/modify/transport", eid,
+                                         allowed=sorted(allowed_relations)))
             if kind in ("activation", "inhibition", "modify", "transport") and edge.get("direction") != "directed":
                 issues.append(make_issue("q3_direction", f"{kind} requires explicit directed source->target orientation", eid))
+            if kind == "bind" and edge.get("direction") != "undirected":
+                issues.append(make_issue("q3_bind_direction", "binding is non-directional and requires direction=undirected with open/circle ends, never an arrow", eid))
             if not isinstance(edge.get("cross_region"), bool):
                 issues.append(make_issue("q3_cross_region", "Q3 edge needs explicit boolean cross_region", eid))
+            if kind == "modify":
+                modification = edge.get("modification")
+                if not isinstance(modification, str) or not modification:
+                    issues.append(make_issue("q3_modification", "modify edge needs an exact source-bound modification qualifier such as phosphorylation", eid))
+                elif isinstance(edge.get("label"), str) and modification not in edge.get("label", ""):
+                    issues.append(make_issue("q3_modification_label", "visible modify label must retain the declared modification qualifier", eid,
+                                             modification=modification, label=edge.get("label")))
+            if kind == "transport":
+                src, dst = node_map.get(edge.get("src")), node_map.get(edge.get("dst"))
+                transported = edge.get("transported_entity_id")
+                if not isinstance(transported, str) or not transported:
+                    issues.append(make_issue("q3_transport_identity", "transport needs transported_entity_id to preserve cargo identity", eid))
+                elif not src or not dst or src.get("entity_id") != transported or dst.get("entity_id") != transported:
+                    issues.append(make_issue("q3_transport_identity", "transport source and target display instances must have the same transported entity_id", eid,
+                                             transported_entity_id=transported))
+                scope = edge.get("transport_scope")
+                if scope not in ("intercompartmental", "intracompartmental"):
+                    issues.append(make_issue("q3_transport_scope", "transport_scope must be intercompartmental or intracompartmental", eid))
+                elif src and dst:
+                    different = src.get("parent") != dst.get("parent")
+                    if (scope == "intercompartmental") != different:
+                        issues.append(make_issue("q3_transport_scope", "transport_scope contradicts actual source/target parent compartments", eid,
+                                                 source_parent=src.get("parent"), target_parent=dst.get("parent"), scope=scope))
+                if edge.get("from_region") != (src or {}).get("parent") or edge.get("to_region") != (dst or {}).get("parent"):
+                    issues.append(make_issue("q3_transport_direction", "transport from_region/to_region must equal source/target instance parents in the declared direction", eid,
+                                             from_region=edge.get("from_region"), to_region=edge.get("to_region")))
             if kind == "transport" and "medium" in edge and not isinstance(edge.get("medium"), str):
                 issues.append(make_issue("q3_transport_medium", "transport medium must be an exact source-bound string when supplied", eid))
         checks.extend([
-            {"check": "Q3 biological entity types", "allowed": sorted(allowed), "invalid": invalid_entities},
-            {"check": "Q3 activation/inhibition/transport direction", "edge_count": len(edges)},
-            {"check": "Q3 explicit cross-compartment semantics", "cross_region_edges": sum(1 for edge in edges if edge.get("cross_region") is True)},
+            {"check": "Q3 entity/instance identity, gene/protein/complex and region semantics", "allowed": sorted(allowed), "invalid": invalid_entities,
+             "entities": len(instances), "instances": len(nodes)},
+            {"check": "Q3 activation/inhibition/bind/modify/transport direction and qualifiers", "edge_count": len(edges)},
+            {"check": "Q3 explicit cross-compartment and membrane-spanning geometry", "cross_region_edges": sum(1 for edge in edges if edge.get("cross_region") is True),
+             "membrane_spanning_instances": sum(1 for node in nodes if node.get("membrane_span") is True)},
+            {"check": "Q3 source-valued generated visual encodings", "encodings": len(spec.get("encodings", [])) if isinstance(spec.get("encodings"), list) else 0},
         ])
     elif domain == "q4":
         allowed = set(config.get("entity_types", []))
@@ -1228,7 +1392,14 @@ def node_shape_svg(node: dict[str, Any], element_id: str | None = None, legend_b
     fill = str(node.get("fill", "#edf3f8"))
     stroke = str(node.get("stroke", "#334e68"))
     width = number(node.get("stroke_width"), 1.6)
-    attrs = f'id={quoteattr(nid)} fill={quoteattr(fill)} stroke={quoteattr(stroke)} stroke-width="{fnum(width)}"{source_attributes(node)}'
+    semantic = ""
+    if node.get("entity_id") is not None:
+        semantic += f' data-entity-id={quoteattr(str(node.get("entity_id")))} data-entity-type={quoteattr(str(node.get("entity_type", "")))}'
+    if node.get("membrane_span") is True:
+        semantic += ' data-membrane-span="true"'
+    if node.get("computed_encodings"):
+        semantic += f' data-computed-encodings={quoteattr(json.dumps(node.get("computed_encodings"), ensure_ascii=False, separators=(",", ":")))}'
+    attrs = f'id={quoteattr(nid)} fill={quoteattr(fill)} stroke={quoteattr(stroke)} stroke-width="{fnum(width)}"{semantic}{source_attributes(node)}'
     shape = node.get("shape", "rectangle")
     if shape == "ellipse":
         return f'<ellipse {attrs} cx="{fnum(x+w/2)}" cy="{fnum(y+h/2)}" rx="{fnum(w/2)}" ry="{fnum(h/2)}"/>'
@@ -1242,7 +1413,8 @@ def node_shape_svg(node: dict[str, Any], element_id: str | None = None, legend_b
 def edge_style(edge: dict[str, Any]) -> str:
     style = RELATIONS.get(str(edge.get("kind")), RELATIONS["association"])
     dash = f' stroke-dasharray="{style["dash"]}"' if style["dash"] else ""
-    return f'stroke="{style["stroke"]}" stroke-width="{style["width"]}"{dash}'
+    width = number(edge.get("stroke_width"), style["width"]) if "stroke_width" in edge else style["width"]
+    return f'stroke="{style["stroke"]}" stroke-width="{fnum(width)}"{dash}'
 
 
 def edge_markers(edge: dict[str, Any]) -> str:
@@ -1252,7 +1424,7 @@ def edge_markers(edge: dict[str, Any]) -> str:
         return ' marker-start="url(#marker-bind)" marker-end="url(#marker-bind)"'
     if kind == "association":
         return ' marker-start="url(#marker-square)" marker-end="url(#marker-square)"'
-    target = {"activation": "arrow", "inhibition": "inhibition", "modify": "diamond", "transport": "arrow",
+    target = {"activation": "arrow", "inhibition": "inhibition", "modify": "arrow", "transport": "open-arrow",
               "flow": "arrow", "sequence": "open-arrow", "feedback": "arrow"}.get(str(kind), marker)
     attrs = f' marker-end="url(#marker-{target})"'
     if direction == "bidirectional":
@@ -1261,7 +1433,8 @@ def edge_markers(edge: dict[str, Any]) -> str:
 
 
 def render_svg(spec: dict[str, Any], analysis: dict[str, Any], font_family: str) -> str:
-    """Render only the supplied graph, with deterministic IDs and editable text."""
+    """Render the supplied science plus code-computed encodings and generated legend."""
+    spec = analysis.get("effective_spec", spec)
     canvas = spec.get("canvas", {})
     width, height = number(canvas.get("width"), 1200), number(canvas.get("height"), 800)
     title = spec.get("title", {}) if isinstance(spec.get("title"), dict) else {}
@@ -1294,7 +1467,14 @@ def render_svg(spec: dict[str, Any], analysis: dict[str, Any], font_family: str)
         if not isinstance(edge, dict) or edge.get("id") not in geometry["edges"] or edge.get("kind") not in RELATIONS:
             continue
         route = geometry["edges"][edge["id"]]
-        out.append(f'<path id={quoteattr(str(edge.get("id")))} d={quoteattr(route["d"])} fill="none" {edge_style(edge)} stroke-linecap="round" stroke-linejoin="round"{edge_markers(edge)} data-src={quoteattr(str(edge.get("src")))} data-dst={quoteattr(str(edge.get("dst")))} data-kind={quoteattr(str(edge.get("kind")))} data-start={quoteattr(fnum(route["start"][0])+","+fnum(route["start"][1]))} data-end={quoteattr(fnum(route["end"][0])+","+fnum(route["end"][1]))}{source_attributes(edge)}/>')
+        semantics = f' data-direction={quoteattr(str(edge.get("direction")))}'
+        if edge.get("transported_entity_id") is not None:
+            semantics += f' data-transported-entity-id={quoteattr(str(edge.get("transported_entity_id")))} data-from-region={quoteattr(str(edge.get("from_region")))} data-to-region={quoteattr(str(edge.get("to_region")))}'
+        if edge.get("modification") is not None:
+            semantics += f' data-modification={quoteattr(str(edge.get("modification")))}'
+        if edge.get("computed_encodings"):
+            semantics += f' data-computed-encodings={quoteattr(json.dumps(edge.get("computed_encodings"), ensure_ascii=False, separators=(",", ":")))}'
+        out.append(f'<path id={quoteattr(str(edge.get("id")))} d={quoteattr(route["d"])} fill="none" {edge_style(edge)} stroke-linecap="round" stroke-linejoin="round"{edge_markers(edge)} data-src={quoteattr(str(edge.get("src")))} data-dst={quoteattr(str(edge.get("dst")))} data-kind={quoteattr(str(edge.get("kind")))}{semantics} data-start={quoteattr(fnum(route["start"][0])+","+fnum(route["start"][1]))} data-end={quoteattr(fnum(route["end"][0])+","+fnum(route["end"][1]))}{source_attributes(edge)}/>')
     out.append('</g>')
     out.append('<g id="layer-labels" inkscape:groupmode="layer" inkscape:label="labels">')
     title_record = text_map.get(("title", str(title.get("id"))))
@@ -1355,22 +1535,48 @@ def render_svg(spec: dict[str, Any], analysis: dict[str, Any], font_family: str)
         if record:
             out.append(text_svg("text:"+lid, str(legend.get("title", "Legend")), x+10, y+8+record["font_size"], record["font_size"], record["line_height"], font_family, "start", source=legend, weight="bold"))
         nodes = [node for node in spec.get("nodes", []) if isinstance(node, dict)]
-        for index, item in enumerate(legend.get("items", []) if isinstance(legend.get("items"), list) else []):
+        entries = analysis["geometry"]["legend"].get("entries", [])
+        for index, item in enumerate(entries):
             if not isinstance(item, dict):
                 continue
             iid = str(item.get("id"))
             iy = y + 42 + index * 32
-            if item.get("element_type") == "node":
-                prototype = next((node for node in nodes if node.get("category") == item.get("category")), {"shape": "rectangle", "source": item.get("source")})
+            entry_type = item.get("entry_type")
+            if entry_type == "node_category":
+                prototype = next((node for node in nodes if node.get("category") == item.get("category")), {"shape": "rectangle"})
                 visual = dict(prototype)
                 visual["id"], visual["source"] = iid, item.get("source")
+                visual.pop("computed_encodings", None)
+                visual["entity_id"] = "legend-category"
+                visual["entity_type"] = "category"
+                visual.pop("membrane_span", None)
+                if "fill" in visual.get("_encoded_channels", []):
+                    visual["fill"] = visual.get("_base_fill", "#ffffff")
                 out.append(node_shape_svg(visual, iid, (x+12, iy+5, 34, 20)))
-            else:
+            elif entry_type == "edge_kind":
                 prototype = next((edge for edge in spec.get("edges", []) if isinstance(edge, dict) and edge.get("kind") == item.get("category")), {"kind": item.get("category"), "direction": "directed"})
                 if prototype.get("kind") in RELATIONS:
-                    out.append(f'<path id={quoteattr(iid)} d="M {fnum(x+10)} {fnum(iy+15)} L {fnum(x+48)} {fnum(iy+15)}" fill="none" {edge_style(prototype)}{edge_markers(prototype)}{source_attributes(item)}/>')
+                    visual = dict(prototype)
+                    visual.pop("stroke_width", None)
+                    out.append(f'<path id={quoteattr(iid)} d="M {fnum(x+10)} {fnum(iy+15)} L {fnum(x+52)} {fnum(iy+15)}" fill="none" {edge_style(visual)}{edge_markers(visual)} data-generated-from={quoteattr(str(item.get("encoding_id")))}{source_attributes(item)}/>')
+            elif entry_type == "data":
+                channel = item.get("channel")
+                value_range = item.get("range", [0, 1])
+                out.append(f'<g id={quoteattr(iid)} data-generated-from={quoteattr(str(item.get("encoding_id")))}>')
+                if channel == "fill":
+                    out.append(f'<rect id={quoteattr(iid+":low")} x="{fnum(x+8)}" y="{fnum(iy+6)}" width="22" height="18" fill={quoteattr(str(value_range[0]))} stroke="#607080"/>')
+                    out.append(f'<rect id={quoteattr(iid+":high")} x="{fnum(x+36)}" y="{fnum(iy+6)}" width="22" height="18" fill={quoteattr(str(value_range[1]))} stroke="#607080"/>')
+                elif channel == "size":
+                    out.append(f'<rect id={quoteattr(iid+":low")} x="{fnum(x+10)}" y="{fnum(iy+13)}" width="10" height="10" fill="#edf3f8" stroke="#334e68"/>')
+                    out.append(f'<rect id={quoteattr(iid+":high")} x="{fnum(x+34)}" y="{fnum(iy+6)}" width="22" height="22" fill="#edf3f8" stroke="#334e68"/>')
+                else:
+                    out.append(f'<path id={quoteattr(iid+":low")} d="M {fnum(x+8)} {fnum(iy+10)} L {fnum(x+58)} {fnum(iy+10)}" stroke="#334e68" stroke-width="{fnum(number(value_range[0], 1))}"/>')
+                    out.append(f'<path id={quoteattr(iid+":high")} d="M {fnum(x+8)} {fnum(iy+23)} L {fnum(x+58)} {fnum(iy+23)}" stroke="#334e68" stroke-width="{fnum(number(value_range[1], 3))}"/>')
+                out.append('</g>')
             record = text_map.get(("legend_item", iid))
             if record:
-                out.append(text_svg("text:"+iid, str(item.get("label", "")), x+58, iy+3+record["font_size"], record["font_size"], record["line_height"], font_family, "start", source=item))
+                low, high = item.get("domain", [None, None]) if entry_type == "data" else (None, None)
+                label = f"{item.get('label', '')} ({item.get('unit', '')}) {low:g}–{high:g}" if entry_type == "data" else str(item.get("label", ""))
+                out.append(text_svg("text:"+iid, label, x+68, iy+3+record["font_size"], record["font_size"], record["line_height"], font_family, "start", source=item))
     out.append('</g></svg>')
     return "\n".join(out) + "\n"

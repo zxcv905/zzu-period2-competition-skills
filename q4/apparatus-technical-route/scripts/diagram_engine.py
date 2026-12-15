@@ -257,11 +257,19 @@ def dedupe_points(points: list[tuple[float, float]]) -> list[tuple[float, float]
 
 
 def route_edge(edge: dict[str, Any], src: dict[str, Any], dst: dict[str, Any]) -> dict[str, Any]:
-    """Return real polyline coordinates, trimmed to both shape boundaries/interfaces."""
+    """Route from actual declared ports; orthogonal segments never use node centres."""
     route = edge.get("route", "straight")
     sc, tc = center(src), center(dst)
     interior: list[tuple[float, float]] = []
-    if route == "orthogonal":
+    if route == "explicit":
+        for waypoint in edge.get("waypoints", []):
+            if isinstance(waypoint, dict):
+                interior.append(point(waypoint))
+            elif isinstance(waypoint, (list, tuple)) and len(waypoint) == 2:
+                interior.append((number(waypoint[0]), number(waypoint[1])))
+    elif route == "orthogonal":
+        # Initial centre-based anchors are used only to find boundaries for edges
+        # without declared interfaces. They are replaced below by port-based bends.
         orientation = edge.get("orientation", "horizontal")
         if orientation == "vertical":
             mid_y = number(edge.get("mid"), (sc[1] + tc[1]) / 2.0)
@@ -269,12 +277,6 @@ def route_edge(edge: dict[str, Any], src: dict[str, Any], dst: dict[str, Any]) -
         else:
             mid_x = number(edge.get("mid"), (sc[0] + tc[0]) / 2.0)
             interior = [(mid_x, sc[1]), (mid_x, tc[1])]
-    elif route == "explicit":
-        for waypoint in edge.get("waypoints", []):
-            if isinstance(waypoint, dict):
-                interior.append(point(waypoint))
-            elif isinstance(waypoint, (list, tuple)) and len(waypoint) == 2:
-                interior.append((number(waypoint[0]), number(waypoint[1])))
     anchors = dedupe_points([sc, *interior, tc])
     if len(anchors) < 2:
         anchors = [sc, tc]
@@ -282,6 +284,14 @@ def route_edge(edge: dict[str, Any], src: dict[str, Any], dst: dict[str, Any]) -
     dst_toward = next((value for value in reversed(anchors[:-1]) if not close_point(value, tc)), sc)
     start = interface_point(src, edge.get("src_interface")) or ray_boundary(src, src_toward)
     end = interface_point(dst, edge.get("dst_interface")) or ray_boundary(dst, dst_toward)
+    if route == "orthogonal":
+        orientation = edge.get("orientation", "horizontal")
+        if orientation == "vertical":
+            mid_y = number(edge.get("mid"), (start[1] + end[1]) / 2.0)
+            interior = [(start[0], mid_y), (end[0], mid_y)]
+        else:
+            mid_x = number(edge.get("mid"), (start[0] + end[0]) / 2.0)
+            interior = [(mid_x, start[1]), (mid_x, end[1])]
     points = dedupe_points([start, *interior, end])
     if len(points) < 2:
         points = [start, end]
@@ -293,6 +303,43 @@ def route_edge(edge: dict[str, Any], src: dict[str, Any], dst: dict[str, Any]) -
         "end_boundary_error": boundary_error(dst, end),
         "route": route, "src": src.get("id"), "dst": dst.get("id"),
     }
+
+
+def step_display_label(node: dict[str, Any]) -> str:
+    """Render the visible prefix from step_no; raw-label mismatches stay blocking issues."""
+    label = str(node.get("label", ""))
+    if node.get("entity_type") != "step":
+        return label
+    match = re.match(r"^(\s*)(\d+)(?=\s|[.、):：-]|$)", label)
+    if match:
+        return f"{match.group(1)}{node.get('step_no')}{label[match.end():]}"
+    return f"{node.get('step_no')} {label}"
+
+
+def stage_display_label(node: dict[str, Any]) -> str:
+    """Expose stage objective, method, inputs and outputs in one editable text node."""
+    if node.get("entity_type") != "stage":
+        return str(node.get("label", ""))
+    label = str(node.get("label", ""))
+    heading = label if re.match(r"^\s*\d+(?=\s|[.、):：-]|$)", label) else f"{node.get('stage_no')} {label}"
+    lines = [heading, f"目标：{node.get('objective', '')}", f"方法：{node.get('method', '')}"]
+    for key, prefix in (("inputs", "输入"), ("outputs", "产出")):
+        values = node.get(key, [])
+        if isinstance(values, list):
+            lines.append(prefix + "：" + "；".join(str(value) for value in values))
+    return "\n".join(lines)
+
+
+def node_display_label(node: dict[str, Any]) -> str:
+    return stage_display_label(node) if node.get("entity_type") == "stage" else step_display_label(node)
+
+
+def edge_display_label(edge: dict[str, Any]) -> str | None:
+    if edge.get("label") is not None:
+        return str(edge.get("label"))
+    if edge.get("kind") in ("flow", "transport") and isinstance(edge.get("medium"), str):
+        return edge["medium"]
+    return None
 
 
 def path_length_point(points: list[list[float]], fraction: float = 0.5) -> tuple[float, float]:
@@ -553,26 +600,66 @@ class SourceVerifier:
             return evidence, issues
         kind = locator.get("type")
         path = Path(registered["resolved_path"])
+        # Mirror the locator at evidence root as required by the runtime contract;
+        # retain the nested source object for backwards-compatible audit trails.
+        for field in ("quote", "page", "line", "row", "column", "value", "bbox"):
+            if field in locator:
+                evidence[field] = copy.deepcopy(locator[field])
         if kind == "text_quote":
             quote = locator.get("quote")
             page = locator.get("page")
+            line = locator.get("line")
+            is_pdf = path.suffix.lower() == ".pdf"
+            locator_error = False
             if not isinstance(quote, str) or not quote:
                 issues.append(make_issue("source_quote", "text_quote locator needs a non-empty quote", element_id))
                 evidence["verification"] = {"result": "fail"}
-            elif page is not None and (not isinstance(page, int) or isinstance(page, bool) or page < 1):
+                locator_error = True
+            if page is not None and (not isinstance(page, int) or isinstance(page, bool) or page < 1):
                 issues.append(make_issue("source_page", "source page must be a positive integer", element_id))
                 evidence["verification"] = {"result": "fail"}
-            else:
-                text, error = self._text(source_id, registered, page)
+                locator_error = True
+            if line is not None and (not isinstance(line, int) or isinstance(line, bool) or line < 1):
+                issues.append(make_issue("source_line", "text source line must be a positive integer", element_id))
+                evidence["verification"] = {"result": "fail"}
+                locator_error = True
+            if is_pdf and page is None:
+                issues.append(make_issue("source_page", "PDF text_quote needs an explicit positive page", element_id))
+                evidence["verification"] = {"result": "fail"}
+                locator_error = True
+            if not is_pdf and line is None:
+                issues.append(make_issue("source_line", "plain-text/Markdown text_quote needs an explicit 1-based line", element_id))
+                evidence["verification"] = {"result": "fail"}
+                locator_error = True
+            if not is_pdf and page is not None:
+                issues.append(make_issue("source_page", "plain-text/Markdown sources use line, not a fabricated page number", element_id))
+                evidence["verification"] = {"result": "fail"}
+                locator_error = True
+            if is_pdf and line is not None:
+                issues.append(make_issue("source_line", "PDF text_quote uses page; visual/extracted line numbers are not certified", element_id))
+                evidence["verification"] = {"result": "fail"}
+                locator_error = True
+            if not locator_error:
+                text, error = self._text(source_id, registered, page if is_pdf else None)
                 if text is None:
                     issues.append(make_issue("source_quote_unverified", error or "quote could not be checked", element_id, "needs_review"))
                     evidence["verification"] = {"result": "needs_review", "detail": error}
+                elif not is_pdf:
+                    lines = text.splitlines()
+                    if line > len(lines):
+                        issues.append(make_issue("source_line", f"text source line {line} exceeds actual line count {len(lines)}", element_id, actual_lines=len(lines)))
+                        evidence["verification"] = {"result": "fail", "match": "line_not_found", "actual_lines": len(lines)}
+                    elif quote not in lines[line - 1]:
+                        issues.append(make_issue("source_quote_mismatch", "quote does not occur on the declared text source line", element_id, declared_line=line))
+                        evidence["verification"] = {"result": "fail", "match": "not_found_on_declared_line"}
+                    else:
+                        evidence["verification"] = {"result": "pass", "match": "exact quote on declared line", "line": line}
                 elif quote in text:
-                    evidence["verification"] = {"result": "pass", "match": "exact"}
-                elif path.suffix.lower() == ".pdf" and normalized_space(quote) in normalized_space(text):
-                    evidence["verification"] = {"result": "pass", "match": "PDF whitespace-normalized; quote preserved verbatim in evidence"}
+                    evidence["verification"] = {"result": "pass", "match": "exact quote on declared PDF page", "page": page}
+                elif normalized_space(quote) in normalized_space(text):
+                    evidence["verification"] = {"result": "pass", "match": "PDF whitespace-normalized; quote preserved verbatim in evidence", "page": page}
                 else:
-                    issues.append(make_issue("source_quote_mismatch", "quote does not occur in the located source text/page", element_id))
+                    issues.append(make_issue("source_quote_mismatch", "quote does not occur on the declared PDF page", element_id))
                     evidence["verification"] = {"result": "fail", "match": "not_found"}
         elif kind == "table_cell":
             row, column, value = locator.get("row"), locator.get("column"), locator.get("value")
@@ -865,7 +952,7 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
         add_text(str(region.get("id")), "region", str(region.get("label", "")), (x + 12, y + 6, max(0, w - 24), 28), int(number(region.get("font_size"), 17)), align="left")
     for node in nodes:
         x, y, w, h = bbox(node)
-        add_text(str(node.get("id")), "node", str(node.get("label", "")), (x + 8, y + 6, max(0, w - 16), max(0, h - 12)), int(number(node.get("font_size"), 16)), padding=2)
+        add_text(str(node.get("id")), "node", node_display_label(node), (x + 8, y + 6, max(0, w - 16), max(0, h - 12)), int(number(node.get("font_size"), 16)), padding=2)
     title_text = str(title.get("text", ""))
     if not title_text:
         issues.append(make_issue("title_text", "title.text must be non-empty", str(title.get("id"))))
@@ -912,6 +999,8 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
         if route == "explicit" and (not isinstance(edge.get("waypoints"), list) or not edge.get("waypoints")):
             issues.append(make_issue("edge_waypoints", "explicit route needs at least one waypoint", eid))
             continue
+        if route == "orthogonal" and edge.get("orientation", "horizontal") not in ("horizontal", "vertical"):
+            issues.append(make_issue("edge_orientation", "orthogonal orientation must be horizontal or vertical", eid))
         for port_key, node_id in (("src_interface", src_id), ("dst_interface", dst_id)):
             port = edge.get(port_key)
             if port is not None and interface_point(node_map[node_id], port) is None:
@@ -922,6 +1011,30 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
                                      start_error=routed["start_boundary_error"], end_error=routed["end_boundary_error"]))
         if len(routed["points"]) < 2 or all(distance(a, b) <= EPS for a, b in zip(routed["points"], routed["points"][1:])):
             issues.append(make_issue("degenerate_edge", "edge has no non-zero path segment", eid))
+        segments = []
+        for a_list, b_list in zip(routed["points"], routed["points"][1:]):
+            a, b = (a_list[0], a_list[1]), (b_list[0], b_list[1])
+            length = distance(a, b)
+            axis_aligned = abs(a[0] - b[0]) <= 1e-5 or abs(a[1] - b[1]) <= 1e-5
+            segments.append({"start": list(a), "end": list(b), "length": length, "axis_aligned": axis_aligned})
+            if route == "orthogonal" and length > EPS and not axis_aligned:
+                issues.append(make_issue("edge_not_orthogonal", "orthogonal route contains a diagonal segment", eid, segment=[a, b]))
+        routed["segments"] = segments
+        # A route may touch its declared endpoints but must immediately leave the
+        # source shape and approach the target from outside, not traverse either.
+        for endpoint_node, at_start in ((node_map[src_id], True), (node_map[dst_id], False)):
+            if not segments:
+                continue
+            segment = segments[0] if at_start else segments[-1]
+            a = segment["start"] if at_start else segment["end"]
+            b = segment["end"] if at_start else segment["start"]
+            length = segment["length"]
+            if length > 0.01:
+                fraction = min(0.05, length / 4.0) / length
+                probe = (a[0] + (b[0] - a[0]) * fraction, a[1] + (b[1] - a[1]) * fraction)
+                if shape_contains(endpoint_node, probe, -0.001):
+                    issues.append(make_issue("endpoint_reentry", "edge enters the interior of an endpoint component beyond its declared boundary", eid,
+                                             endpoint=endpoint_node.get("id"), probe=list(probe)))
         for waypoint in edge.get("waypoints", []) if isinstance(edge.get("waypoints"), list) else []:
             wp = point(waypoint) if isinstance(waypoint, dict) else (number(waypoint[0]), number(waypoint[1])) if isinstance(waypoint, list) and len(waypoint) == 2 else None
             if wp and (shape_contains(node_map[src_id], wp, -0.01) or shape_contains(node_map[dst_id], wp, -0.01)):
@@ -945,10 +1058,11 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
             issues.append(make_issue("cross_region_flag", "cross_region:true contradicts actual endpoint parent regions", eid,
                                      src_region=src_parent, dst_region=dst_parent))
         geometry["edges"][eid] = routed
-        if edge.get("label") is not None:
-            label = edge.get("label")
-            if not isinstance(label, str) or not label:
-                issues.append(make_issue("edge_label", "edge label must be a non-empty string when supplied", eid))
+        display_label = edge_display_label(edge)
+        if display_label is not None:
+            label = display_label
+            if not label:
+                issues.append(make_issue("edge_label", "edge label/medium must be a non-empty string when displayed", eid))
                 continue
             size = int(number(edge.get("font_size"), 13))
             label_width = max(meter.width(line, size) for line in label.split("\n")) + 14
@@ -1108,6 +1222,7 @@ def validate_domain(spec: dict[str, Any], config: dict[str, Any], regions: list[
         allowed = set(config.get("entity_types", []))
         parts = [node for node in nodes if node.get("entity_type") == "part"]
         steps = [node for node in nodes if node.get("entity_type") == "step"]
+        stages = [node for node in nodes if node.get("entity_type") == "stage"]
         for node in nodes:
             nid = str(node.get("id"))
             if node.get("entity_type") not in allowed:
@@ -1116,20 +1231,45 @@ def validate_domain(spec: dict[str, Any], config: dict[str, Any], regions: list[
         for edge in edges:
             connected.update((edge.get("src"), edge.get("dst")))
             eid, kind = str(edge.get("id")), edge.get("kind")
+            src = next((node for node in nodes if node.get("id") == edge.get("src")), None)
+            dst = next((node for node in nodes if node.get("id") == edge.get("dst")), None)
             if kind in ("flow", "transport"):
-                if not isinstance(edge.get("medium"), str) or not edge.get("medium"):
+                if not isinstance(edge.get("medium"), str) or not edge.get("medium", "").strip():
                     issues.append(make_issue("q4_medium", "material/energy/information flow needs an explicit source-bound medium", eid))
+                if edge.get("label") is not None and edge.get("label") != edge.get("medium"):
+                    issues.append(make_issue("q4_medium_label", "visible flow label must equal the canonical source-bound medium", eid,
+                                             label=edge.get("label"), medium=edge.get("medium")))
                 if edge.get("direction") != "directed":
                     issues.append(make_issue("q4_material_direction", "Q4 flow/transport must be directed from source interface to target interface", eid))
                 if not edge.get("src_interface") or not edge.get("dst_interface"):
                     issues.append(make_issue("q4_interface", "Q4 flow/transport needs explicit src_interface and dst_interface", eid))
+                routed = geometry.get("edges", {}).get(eid, {})
+                segments = routed.get("segments", [])
+                if any(segment.get("length", 0) > EPS and not segment.get("axis_aligned") for segment in segments):
+                    issues.append(make_issue("q4_pipe_orthogonal", "material/energy/information pipes must contain only horizontal/vertical segments", eid))
+                for first, second in zip(segments, segments[1:]):
+                    a, b = first["start"], first["end"]
+                    c, d = second["start"], second["end"]
+                    first_horizontal = abs(a[1] - b[1]) <= 1e-5
+                    second_horizontal = abs(c[1] - d[1]) <= 1e-5
+                    if first["length"] > EPS and second["length"] > EPS and first_horizontal != second_horizontal:
+                        if min(first["length"], second["length"]) < 8.0 - 1e-5:
+                            issues.append(make_issue("q4_pipe_corner_clearance", "each segment adjoining a pipe bend must be at least 8px", eid,
+                                                     lengths=[first["length"], second["length"]]))
+                            break
             if kind == "sequence":
-                src = next((node for node in nodes if node.get("id") == edge.get("src")), None)
-                dst = next((node for node in nodes if node.get("id") == edge.get("dst")), None)
-                if not src or not dst or src.get("entity_type") != "step" or dst.get("entity_type") != "step":
-                    issues.append(make_issue("q4_sequence_nodes", "sequence relation must connect explicit step nodes", eid))
-                elif edge.get("direction") == "directed" and number(src.get("step_no"), -1) >= number(dst.get("step_no"), -1):
-                    issues.append(make_issue("q4_sequence_order", "forward sequence arrow contradicts step_no ordering; use feedback only for a sourced return", eid,
+                if not src or not dst or src.get("entity_type") not in ("step", "stage") or dst.get("entity_type") != src.get("entity_type"):
+                    issues.append(make_issue("q4_sequence_nodes", "sequence relation must connect two steps or two technical-route stages of the same type", eid))
+                else:
+                    number_key = "step_no" if src.get("entity_type") == "step" else "stage_no"
+                    if edge.get("direction") != "directed":
+                        issues.append(make_issue("q4_sequence_direction", "forward sequence arrows must be explicitly directed", eid))
+                    if number(src.get(number_key), -1) >= number(dst.get(number_key), -1):
+                        issues.append(make_issue("q4_sequence_order", "forward sequence arrow contradicts canonical step/stage numbering; use feedback only for a sourced return", eid,
+                                                 src_number=src.get(number_key), dst_number=dst.get(number_key)))
+            if kind == "feedback" and src and dst and src.get("entity_type") == dst.get("entity_type") == "step":
+                if edge.get("direction") != "directed" or number(src.get("step_no"), -1) <= number(dst.get("step_no"), -1):
+                    issues.append(make_issue("q4_feedback_order", "a step feedback arrow must be directed from a later step to an earlier step", eid,
                                              src_step=src.get("step_no"), dst_step=dst.get("step_no")))
         for part in parts:
             pid = str(part.get("id"))
@@ -1144,10 +1284,52 @@ def validate_domain(spec: dict[str, Any], config: dict[str, Any], regions: list[
             issues.append(make_issue("q4_step_number", "every step needs a positive integer step_no"))
         elif sorted(numbers) != list(range(1, len(steps) + 1)):
             issues.append(make_issue("q4_step_sequence", "step_no values must be unique and continuous from 1", actual=numbers))
+        for step in steps:
+            match = re.match(r"^\s*(\d+)(?=\s|[.、):：-]|$)", str(step.get("label", "")))
+            if match and int(match.group(1)) != step.get("step_no"):
+                issues.append(make_issue("q4_step_label", "visible numeric step prefix contradicts canonical step_no", step.get("id"),
+                                         label=step.get("label"), step_no=step.get("step_no")))
+        stage_numbers = [stage.get("stage_no") for stage in stages]
+        if any(not isinstance(value, int) or isinstance(value, bool) or value < 1 for value in stage_numbers):
+            issues.append(make_issue("q4_stage_number", "every technical-route stage needs a positive integer stage_no"))
+        elif sorted(stage_numbers) != list(range(1, len(stages) + 1)):
+            issues.append(make_issue("q4_stage_sequence", "stage_no values must be unique and continuous from 1", actual=stage_numbers))
+        for stage in stages:
+            sid = str(stage.get("id"))
+            for key in ("objective", "method"):
+                if not isinstance(stage.get(key), str) or not stage.get(key, "").strip():
+                    issues.append(make_issue("q4_stage_metadata", f"technical-route stage needs non-empty source-bound {key}", sid, field=key))
+            for key in ("inputs", "outputs"):
+                values = stage.get(key)
+                if not isinstance(values, list) or not values or any(not isinstance(value, str) or not value.strip() for value in values):
+                    issues.append(make_issue("q4_stage_io", f"technical-route stage needs a non-empty string array for {key}", sid, field=key))
+            match = re.match(r"^\s*(\d+)(?=\s|[.、):：-]|$)", str(stage.get("label", "")))
+            if match and int(match.group(1)) != stage.get("stage_no"):
+                issues.append(make_issue("q4_stage_label", "visible numeric stage prefix contradicts canonical stage_no", sid,
+                                         label=stage.get("label"), stage_no=stage.get("stage_no")))
+            source = stage.get("source", {})
+            quote = source.get("quote") if isinstance(source, dict) and source.get("type") == "text_quote" else None
+            mapped_values = [stage.get("label"), stage.get("objective"), stage.get("method")]
+            for key in ("inputs", "outputs"):
+                mapped_values.extend(stage.get(key, []) if isinstance(stage.get(key), list) else [])
+            if isinstance(quote, str):
+                missing_from_quote = [value for value in mapped_values if isinstance(value, str) and value and value not in quote]
+                if missing_from_quote:
+                    issues.append(make_issue("q4_stage_source_mapping", "stage label/objective/method/inputs/outputs must occur verbatim in its source quote", sid,
+                                             missing_values=missing_from_quote))
+        stage_ids = {stage.get("id") for stage in stages}
+        stage_connected = {value for edge in edges if edge.get("kind") == "sequence" and edge.get("src") in stage_ids and edge.get("dst") in stage_ids
+                           for value in (edge.get("src"), edge.get("dst"))}
+        for stage in stages:
+            if len(stages) > 1 and stage.get("id") not in stage_connected and stage.get("standalone") is not True:
+                issues.append(make_issue("q4_stage_dependency", "each stage in a multi-stage route needs an explicit stage dependency or standalone:true", stage.get("id")))
         checks.extend([
             {"check": "Q4 component interfaces and connection closure", "parts": len(parts)},
-            {"check": "Q4 continuous step numbers and sequence direction", "steps": sorted(numbers) if all(isinstance(v, int) for v in numbers) else numbers},
-            {"check": "Q4 material direction", "flow_edges": sum(1 for edge in edges if edge.get("kind") in ("flow", "transport"))},
+            {"check": "Q4 visible step numbers and sequence/feedback direction", "steps": sorted(numbers) if all(isinstance(v, int) for v in numbers) else numbers},
+            {"check": "Q4 declared material source-to-target and orthogonal pipe geometry", "flow_edges": sum(1 for edge in edges if edge.get("kind") in ("flow", "transport"))},
+            {"check": "Q4 technical-route stages, dependencies and source-bound inputs/outputs", "stages": sorted(stage_numbers) if all(isinstance(v, int) for v in stage_numbers) else stage_numbers},
+            {"check": "Q4 source direction wording versus scientific meaning", "result": "info",
+             "detail": "The renderer certifies declared src->dst, ports and arrow markers only. The case Agent must compare source direction verbs and scientific meaning with the original material; no language-based direction inference is claimed."},
         ])
     elif domain == "q5":
         roles = ["problem", "method", "result", "conclusion"]
@@ -1183,7 +1365,8 @@ def validate_domain(spec: dict[str, Any], config: dict[str, Any], regions: list[
             {"check": "Q5 visible reading-order badges and row-major geometry", "reading_order": orders},
         ])
     for check in checks:
-        check["result"] = "fail" if len(issues) > before else "pass"
+        if check.get("result") != "info":
+            check["result"] = "fail" if len(issues) > before else "pass"
         # A domain section's checks are made specific below by copying only relevant failures.
         check["issues"] = [item for item in issues[before:] if item["severity"] == "fail"]
     return checks
@@ -1294,7 +1477,7 @@ def render_svg(spec: dict[str, Any], analysis: dict[str, Any], font_family: str)
         if not isinstance(edge, dict) or edge.get("id") not in geometry["edges"] or edge.get("kind") not in RELATIONS:
             continue
         route = geometry["edges"][edge["id"]]
-        out.append(f'<path id={quoteattr(str(edge.get("id")))} d={quoteattr(route["d"])} fill="none" {edge_style(edge)} stroke-linecap="round" stroke-linejoin="round"{edge_markers(edge)} data-src={quoteattr(str(edge.get("src")))} data-dst={quoteattr(str(edge.get("dst")))} data-kind={quoteattr(str(edge.get("kind")))} data-start={quoteattr(fnum(route["start"][0])+","+fnum(route["start"][1]))} data-end={quoteattr(fnum(route["end"][0])+","+fnum(route["end"][1]))}{source_attributes(edge)}/>')
+        out.append(f'<path id={quoteattr(str(edge.get("id")))} d={quoteattr(route["d"])} fill="none" {edge_style(edge)} stroke-linecap="round" stroke-linejoin="round"{edge_markers(edge)} data-src={quoteattr(str(edge.get("src")))} data-dst={quoteattr(str(edge.get("dst")))} data-kind={quoteattr(str(edge.get("kind")))} data-direction={quoteattr(str(edge.get("direction")))} data-medium={quoteattr(str(edge.get("medium", "")))} data-src-interface={quoteattr(str(edge.get("src_interface", "")))} data-dst-interface={quoteattr(str(edge.get("dst_interface", "")))} data-start={quoteattr(fnum(route["start"][0])+","+fnum(route["start"][1]))} data-end={quoteattr(fnum(route["end"][0])+","+fnum(route["end"][1]))}{source_attributes(edge)}/>')
     out.append('</g>')
     out.append('<g id="layer-labels" inkscape:groupmode="layer" inkscape:label="labels">')
     title_record = text_map.get(("title", str(title.get("id"))))
@@ -1322,16 +1505,16 @@ def render_svg(spec: dict[str, Any], analysis: dict[str, Any], font_family: str)
             total_h = record["measured_height"]
             first = y + max(0, (h-total_h)/2) + record["font_size"]
             style = "font-style:italic" if node.get("italic") is True else ""
-            out.append(text_svg("text:"+nid, str(node.get("label", "")), x+w/2, first, record["font_size"], record["line_height"], font_family, "middle", source=node, style=style))
+            out.append(text_svg("text:"+nid, node_display_label(node), x+w/2, first, record["font_size"], record["line_height"], font_family, "middle", source=node, style=style))
     for edge in spec.get("edges", []):
-        if not isinstance(edge, dict) or not isinstance(edge.get("label"), str) or edge.get("id") not in geometry["edges"]:
+        if not isinstance(edge, dict) or edge_display_label(edge) is None or edge.get("id") not in geometry["edges"]:
             continue
         eid = str(edge.get("id"))
         record = text_map.get(("edge", eid))
         if record:
             x, y, w, h = record["box"]
             out.append(f'<rect id="edge-label-background:{eid}" x="{fnum(x)}" y="{fnum(y)}" width="{fnum(w)}" height="{fnum(h)}" rx="4" fill="#ffffff" fill-opacity="0.94"/>')
-            out.append(text_svg("text:"+eid, str(edge.get("label")), x+w/2, y+4+record["font_size"], record["font_size"], record["line_height"], font_family, "middle", source=edge))
+            out.append(text_svg("text:"+eid, str(edge_display_label(edge)), x+w/2, y+4+record["font_size"], record["font_size"], record["line_height"], font_family, "middle", source=edge))
     for annotation in spec.get("annotations", []):
         if not isinstance(annotation, dict):
             continue

@@ -38,6 +38,7 @@ DIRECTED_KINDS = {"activation", "inhibition", "modify", "transport", "flow", "se
 UNDIRECTED_KINDS = {"bind", "association"}
 SHAPES = {"rectangle", "rounded", "ellipse", "diamond"}
 ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]*$")
+NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])[-+]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?%?")
 EPS = 1.0e-6
 
 
@@ -556,24 +557,43 @@ class SourceVerifier:
         if kind == "text_quote":
             quote = locator.get("quote")
             page = locator.get("page")
+            line = locator.get("line")
             if not isinstance(quote, str) or not quote:
                 issues.append(make_issue("source_quote", "text_quote locator needs a non-empty quote", element_id))
                 evidence["verification"] = {"result": "fail"}
             elif page is not None and (not isinstance(page, int) or isinstance(page, bool) or page < 1):
                 issues.append(make_issue("source_page", "source page must be a positive integer", element_id))
                 evidence["verification"] = {"result": "fail"}
+            elif line is not None and (not isinstance(line, int) or isinstance(line, bool) or line < 1):
+                issues.append(make_issue("source_line", "text source line must be a positive 1-based integer", element_id))
+                evidence["verification"] = {"result": "fail"}
+            elif line is not None and path.suffix.lower() == ".pdf":
+                issues.append(make_issue("source_line_scope", "line locators are for plain-text sources; use page for PDF", element_id))
+                evidence["verification"] = {"result": "fail"}
             else:
                 text, error = self._text(source_id, registered, page)
                 if text is None:
                     issues.append(make_issue("source_quote_unverified", error or "quote could not be checked", element_id, "needs_review"))
                     evidence["verification"] = {"result": "needs_review", "detail": error}
-                elif quote in text:
-                    evidence["verification"] = {"result": "pass", "match": "exact"}
-                elif path.suffix.lower() == ".pdf" and normalized_space(quote) in normalized_space(text):
-                    evidence["verification"] = {"result": "pass", "match": "PDF whitespace-normalized; quote preserved verbatim in evidence"}
                 else:
-                    issues.append(make_issue("source_quote_mismatch", "quote does not occur in the located source text/page", element_id))
-                    evidence["verification"] = {"result": "fail", "match": "not_found"}
+                    exact_starts = [match.start() for match in re.finditer(re.escape(quote), text)]
+                    exact_lines = [text.count("\n", 0, start) + 1 for start in exact_starts]
+                    if line is not None and line > len(text.splitlines()):
+                        issues.append(make_issue("source_line_missing", f"declared source line {line} exceeds actual text lines {len(text.splitlines())}", element_id))
+                        evidence["verification"] = {"result": "fail", "declared_line": line}
+                    elif exact_starts and line is not None and line not in exact_lines:
+                        issues.append(make_issue("source_line_mismatch", "quote occurs in the source but not on the declared line", element_id,
+                                                 declared_line=line, actual_lines=exact_lines))
+                        evidence["verification"] = {"result": "fail", "declared_line": line, "actual_lines": exact_lines}
+                    elif exact_starts:
+                        actual_line = line if line is not None else exact_lines[0]
+                        evidence["verification"] = {"result": "pass", "match": "exact", "source_line": actual_line,
+                                                   "source_line_end": actual_line + quote.count("\n")}
+                    elif path.suffix.lower() == ".pdf" and normalized_space(quote) in normalized_space(text):
+                        evidence["verification"] = {"result": "pass", "match": "PDF whitespace-normalized; quote preserved verbatim in evidence"}
+                    else:
+                        issues.append(make_issue("source_quote_mismatch", "quote does not occur in the located source text/page", element_id))
+                        evidence["verification"] = {"result": "fail", "match": "not_found"}
         elif kind == "table_cell":
             row, column, value = locator.get("row"), locator.get("column"), locator.get("value")
             if not isinstance(row, int) or isinstance(row, bool) or row < 1 or not isinstance(column, str) or not isinstance(value, str):
@@ -686,7 +706,9 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
     annotations = _elements(spec, "annotations", issues)
     seen: dict[str, str] = {}
     registry: dict[str, dict[str, Any]] = {}
-    element_sources: list[tuple[str, str, str, Any]] = []
+    element_sources: list[tuple[str, str, str, Any, str, Any]] = []
+    numeric_audit: list[dict[str, Any]] = []
+    numeric_issues: list[dict[str, Any]] = []
 
     def register(item: dict[str, Any], kind: str, index: int, claim: str | None = None) -> str:
         raw_id = item.get("id")
@@ -700,7 +722,8 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
             seen[raw_id] = f"{kind}[{index}]"
             registry[raw_id] = item
         actual_claim = claim if claim is not None else str(item.get("label", item.get("text", raw_id)))
-        element_sources.append((element_id, kind, actual_claim, item.get("source")))
+        display_value = item.get("title", "") if kind == "legend" else item.get("label", item.get("text", ""))
+        element_sources.append((element_id, kind, actual_claim, item.get("source"), str(display_value), item.get("value_source")))
         return element_id
 
     for index, region in enumerate(regions):
@@ -718,7 +741,7 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
     if not isinstance(title, dict):
         issues.append(make_issue("title_missing", "title must be an object with id, text and source", "title"))
         title = {"id": "title", "text": ""}
-        element_sources.append(("title", "title", "", None))
+        element_sources.append(("title", "title", "", None, "", None))
     else:
         register(title, "title", 0, str(title.get("text", "")))
     legend = spec.get("legend")
@@ -744,10 +767,42 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
     source_verifier = SourceVerifier(spec, case_dir, spec_path)
     issues.extend(source_verifier.issues)
     evidence: list[dict[str, Any]] = []
-    for element_id, kind, claim, locator in element_sources:
+    for element_id, kind, claim, locator, display_text, value_locator in element_sources:
         record, source_issues = source_verifier.evidence(element_id, kind, claim, locator)
         evidence.append(record)
         issues.extend(source_issues)
+        binding = record
+        if value_locator is not None:
+            binding, value_issues = source_verifier.evidence(element_id + ":values", kind + ":values", display_text, value_locator)
+            evidence.append(binding)
+            issues.extend(value_issues)
+        tokens = NUMBER_RE.findall(display_text) if config.get("domain") == "q5" else []
+        if tokens:
+            source_locator = binding.get("source", {})
+            source_kind = source_locator.get("type") if isinstance(source_locator, dict) else None
+            source_value = source_locator.get("quote") if source_kind == "text_quote" else source_locator.get("value") if source_kind == "table_cell" else None
+            binding_status = binding.get("verification", {}).get("result")
+            audit: dict[str, Any] = {"element_id": element_id, "displayed_numbers": tokens,
+                                     "value_source_used": value_locator is not None}
+            if binding_status == "pass" and isinstance(source_value, str):
+                source_tokens = NUMBER_RE.findall(source_value)
+                absent = [token for token in tokens if token not in source_tokens]
+                if absent:
+                    audit.update({"result": "fail", "missing_from_source": absent, "source_numbers": source_tokens})
+                    numeric_issues.append(make_issue("q5_numeric_source_mismatch",
+                                                     "displayed numeric token/sign/percent form is absent from the verified quote/table value",
+                                                     element_id, missing_from_source=absent, source_numbers=source_tokens))
+                else:
+                    audit.update({"result": "pass", "source_numbers": source_tokens})
+            else:
+                severity = "fail" if binding_status == "fail" else "needs_review"
+                audit.update({"result": severity, "detail": "numeric text needs a verified text_quote/table_cell value_source; visual identity alone cannot certify the transcription"})
+                numeric_issues.append(make_issue("q5_numeric_source_unverified",
+                                                 "displayed numbers cannot be mechanically bound to a text/table value", element_id, severity,
+                                                 binding_result=binding_status, binding_type=source_kind))
+            binding["numeric_verification"] = copy.deepcopy(audit)
+            numeric_audit.append(audit)
+    issues.extend(numeric_issues)
     source_by_id = {item["source_id"]: item for item in source_verifier.records}
     for record in evidence:
         locator = record.get("source")
@@ -855,6 +910,9 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
                   "box": list(box), "font_size": size, "line_height": line_height,
                   "measured_width": actual_w, "measured_height": actual_h, "padding": padding, "align": align}
         geometry["text_boxes"].append(record)
+        if config.get("domain") == "q5" and size < 7 * 96 / 72:
+            issues.append(make_issue("q5_font_size", "Q5 print text must be at least 7 pt (9.333... SVG px at 96 px/inch)", element_id,
+                                     font_size_px=size, font_size_pt=size * 72 / 96, minimum_pt=7))
         if actual_w + 2 * padding > w + 0.5 or actual_h + 2 * padding > h + 0.5:
             issues.append(make_issue("text_overflow", "text exceeds its approximate measured text box", element_id,
                                      available=[w, h], measured=[actual_w + 2 * padding, actual_h + 2 * padding], lines=lines))
@@ -1058,13 +1116,35 @@ def analyze_spec(spec: dict[str, Any], config: dict[str, Any], case_dir: Path,
         issues.append(make_issue("legend_missing_category", f"used {element_type} category {category!r} has no legend item", "legend",
                                  element_type=element_type, category=category))
     domain_checks = validate_domain(spec, config, regions, nodes, edges, geometry, issues)
+    numeric_checks: list[dict[str, Any]] = []
+    if numeric_audit:
+        numeric_result = ("fail" if any(item.get("severity") == "fail" for item in numeric_issues) else
+                          "needs_review" if numeric_issues else "pass")
+        numeric_checks.append({"check": "Q5 displayed numbers bind to verified source values", "result": numeric_result,
+                               "items": numeric_audit, "issues": numeric_issues})
     return {
         "issues": issues, "geometry": geometry, "evidence": evidence,
-        "sources": source_verifier.records, "domain_checks": domain_checks,
+        "sources": source_verifier.records, "domain_checks": domain_checks, "numeric_checks": numeric_checks,
         "text_metric_method": meter.method, "canvas": {"width": canvas_w, "height": canvas_h},
         "node_count": len(nodes), "edge_count": len(edges),
         "used_node_categories": sorted(used_nodes), "used_edge_kinds": sorted(used_edges),
     }
+
+
+def relative_luminance(color: Any) -> float | None:
+    """WCAG relative luminance for a concrete #RGB/#RRGGBB SVG color."""
+    if not isinstance(color, str):
+        return None
+    value = color.strip()
+    match = re.fullmatch(r"#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})", value)
+    if not match:
+        return None
+    digits = match.group(1)
+    if len(digits) == 3:
+        digits = "".join(char * 2 for char in digits)
+    channels = [int(digits[index:index + 2], 16) / 255.0 for index in (0, 2, 4)]
+    linear = [channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4 for channel in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
 
 
 def validate_domain(spec: dict[str, Any], config: dict[str, Any], regions: list[dict[str, Any]],
@@ -1178,9 +1258,71 @@ def validate_domain(spec: dict[str, Any], config: dict[str, Any], regions: list[
                         issues.append(make_issue("q5_visual_order", f"visual positions do not progress {previous_role}->{role} in row-major reading order", str(region.get("id")),
                                                  previous_center=[px, py], current_center=[cx, cy]))
                 previous_role = role
+        # A cross-panel sequence arrow is an explicit scientific reading claim:
+        # it must agree with the sourced problem->method->result->conclusion
+        # order.  Intra-panel sequences are not reading-chain edges.
+        role_order = {role: index for index, role in enumerate(roles, 1)}
+        node_by_id = {node.get("id"): node for node in nodes if isinstance(node.get("id"), str)}
+        panel_role_by_id = {region.get("id"): region.get("panel_role") for region in panels}
+        for edge in edges:
+            if edge.get("kind") != "sequence":
+                continue
+            src = node_by_id.get(edge.get("src"))
+            dst = node_by_id.get(edge.get("dst"))
+            if not src or not dst:
+                continue  # dangling endpoints are reported by the generic checks
+            src_role = panel_role_by_id.get(src.get("parent"))
+            dst_role = panel_role_by_id.get(dst.get("parent"))
+            if src_role not in role_order or dst_role not in role_order or src_role == dst_role:
+                continue
+            if edge.get("direction") != "directed" or role_order[dst_role] != role_order[src_role] + 1:
+                issues.append(make_issue("q5_information_chain",
+                                         "cross-panel sequence arrow must advance exactly one step in problem->method->result->conclusion order",
+                                         str(edge.get("id")), src_role=src_role, dst_role=dst_role,
+                                         direction=edge.get("direction")))
+        # Grayscale separation must not rely on hue alone.  Distinct shapes are
+        # redundant encodings; categories sharing a shape need an absolute WCAG
+        # relative-luminance separation of at least 0.12 (the Q5 guide threshold).
+        category_nodes: dict[str, list[dict[str, Any]]] = {}
+        for node in nodes:
+            category = node.get("category")
+            if isinstance(category, str) and category:
+                category_nodes.setdefault(category, []).append(node)
+        grayscale_pairs: list[dict[str, Any]] = []
+        categories = sorted(category_nodes)
+        for index, first_category in enumerate(categories):
+            for second_category in categories[index + 1:]:
+                first = category_nodes[first_category][0]
+                second = category_nodes[second_category][0]
+                first_shape = first.get("shape", "rectangle")
+                second_shape = second.get("shape", "rectangle")
+                first_luminance = relative_luminance(first.get("fill", "#edf3f8"))
+                second_luminance = relative_luminance(second.get("fill", "#edf3f8"))
+                difference = (abs(first_luminance - second_luminance)
+                              if first_luminance is not None and second_luminance is not None else None)
+                shape_redundant = first_shape != second_shape
+                pair_pass = shape_redundant or (difference is not None and difference + EPS >= 0.12)
+                pair = {"categories": [first_category, second_category],
+                        "nodes": [first.get("id"), second.get("id")],
+                        "shapes": [first_shape, second_shape],
+                        "fills": [first.get("fill", "#edf3f8"), second.get("fill", "#edf3f8")],
+                        "luminance": [first_luminance, second_luminance],
+                        "luminance_difference": difference, "minimum_luminance_difference": 0.12,
+                        "shape_redundant": shape_redundant, "result": "pass" if pair_pass else "fail"}
+                grayscale_pairs.append(pair)
+                if not pair_pass:
+                    issues.append(make_issue("q5_grayscale_encoding",
+                                             "node categories share a shape but lack 0.12 relative-luminance separation; use a different shape or sufficiently separated concrete hex fills",
+                                             "legend", categories=[first_category, second_category],
+                                             nodes=[first.get("id"), second.get("id")],
+                                             luminance_difference=difference, minimum_luminance_difference=0.12))
         checks.extend([
             {"check": "Q5 problem/method/result/conclusion panel roles", "required": roles, "actual": [region.get("panel_role") for region in panels]},
             {"check": "Q5 visible reading-order badges and row-major geometry", "reading_order": orders},
+            {"check": "Q5 explicit cross-panel information chain", "role_order": roles},
+            {"check": "Q5 grayscale categories use redundant shape or luminance separation",
+             "method": "pairwise category prototypes; WCAG relative luminance; absolute difference >=0.12 when shapes match",
+             "pairs": grayscale_pairs},
         ])
     for check in checks:
         check["result"] = "fail" if len(issues) > before else "pass"

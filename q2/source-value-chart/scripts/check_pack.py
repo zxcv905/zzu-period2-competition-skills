@@ -44,8 +44,13 @@ def validate(root: Path, require_github: bool) -> tuple[list[str], list[dict[str
             if set(fields) != {"name", "description"} or len(fields) != 2:
                 problems.append(f"frontmatter must contain only name and description; found {fields}")
             name = re.search(r"^name:\s*([^\n]+)$", match.group(1), re.M)
-            if not name or name.group(1).strip() != root.name:
-                problems.append("frontmatter name must equal the package directory name")
+            if not name or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name.group(1).strip()):
+                problems.append("frontmatter name must be a non-empty lowercase slug")
+            description = re.search(r"^description:\s*([^\n]+)$", match.group(1), re.M)
+            if not description or not description.group(1).strip():
+                problems.append("frontmatter description must be non-empty")
+            # Staging/install roots (skill/, weekly-skill/) need not rename the
+            # stable Skill identifier; only the declared slug is validated.
     files = []
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root).as_posix()

@@ -172,6 +172,10 @@ def fit_text(paragraphs: list[str], width_emu: int, height_emu: int, start_pt: f
     """
     start = float(start_pt)
     minimum = float(minimum_pt)
+    if not math.isfinite(start) or not math.isfinite(minimum) or start <= 0 or minimum <= 0:
+        raise ValueError("font sizes must be finite and positive")
+    if start < minimum:
+        raise ValueError(f"requested font {start:g}pt is below minimum {minimum:g}pt; refusing to silently enlarge text")
     lowest = max(minimum, start - 4.0)
     candidates = []
     size = start

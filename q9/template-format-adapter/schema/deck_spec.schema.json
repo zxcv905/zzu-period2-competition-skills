@@ -23,7 +23,8 @@
       "additionalProperties": true
     },
     "slides": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/slide"}},
-    "qa": {"type": "array", "items": {"$ref": "#/$defs/qa"}}
+    "qa": {"type": "array", "items": {"$ref": "#/$defs/qa"}},
+    "result_fields": {"type": "object", "description": "Explicit source-grounded values for additional dynamic output_contract root keys; engine-owned fields cannot be overridden."}
   },
   "additionalProperties": true,
   "$defs": {

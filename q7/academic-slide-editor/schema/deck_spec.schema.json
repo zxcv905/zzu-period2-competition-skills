@@ -2,13 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Agent-authored source-constrained presentation specification",
   "type": "object",
-  "required": ["domain", "sources", "slides"],
+  "required": ["domain", "sources"],
+  "anyOf": [{"required": ["slides"]}, {"required": ["pages_file"]}],
   "properties": {
     "domain": {"enum": ["q6", "q7", "q8", "q9"]},
     "synthetic": {"type": "boolean", "description": "Must be true only for explicitly synthetic local examples, never official cases."},
     "mode": {"enum": ["scratch", "template", "edit", "adapt"]},
     "template_path": {"type": "string"},
     "starting_deck": {"type": "string"},
+    "pages_file": {"type": "string", "description": "Optional pages.json path; replaces inline slides as the sole authored page source."},
+    "result_fields": {"type": "object", "description": "Actual typed values for additional output_contract root keys; fixed engine-owned keys cannot be overridden."},
     "sources": {"type": "array", "minItems": 1, "items": {"type": ["string", "object"]}},
     "constraints": {
       "type": "object",

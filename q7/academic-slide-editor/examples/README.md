@@ -1,6 +1,6 @@
 # Synthetic generation example (not an official case)
 
-This minimal example covers Q7 generation; scoped existing-deck editing is specified in `references/spec.md` and tested separately. All source content is synthetic. From the package root:
+This minimal example covers Q7 generation; `deck_spec.json` selects `pages_file: pages.json` as the sole authored page list. Scoped existing-deck editing is specified in `references/spec.md` and tested separately. All source content is synthetic. From the package root:
 
 ```sh
 python3 scripts/run_case.py --case examples/case.json --task examples/task.md \

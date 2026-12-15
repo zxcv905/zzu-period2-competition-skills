@@ -27,7 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from diagram_engine import (
-    SCHEMA_VERSION, analyze_spec, make_issue, render_svg, sha256_file,
+    SCHEMA_VERSION, analyze_spec, edge_display_label, make_issue, node_display_label,
+    render_svg, sha256_file,
 )
 
 FIXED_LIST_FIELDS = ("evidence", "verification", "change_log", "missing_information", "uncertainty", "sources", "issues")
@@ -64,8 +65,8 @@ def contract_description(case: dict[str, Any]) -> tuple[dict[str, Any], str | No
         for item in contract:
             if isinstance(item, str):
                 fields[item] = ""
-            elif isinstance(item, dict) and isinstance(item.get("name", item.get("key")), str):
-                fields[item.get("name", item.get("key"))] = item
+            elif isinstance(item, dict) and isinstance(item.get("name", item.get("key", item.get("field"))), str):
+                fields[item.get("name", item.get("key", item.get("field")))] = item
         return fields, None if fields else "output_contract list has no recognizable field names"
     if not isinstance(contract, dict):
         return {}, "output_contract is neither an object nor a list"
@@ -127,12 +128,39 @@ def placeholder(prototype: Any) -> Any:
             "number": None, "integer": None, "null": None}.get(expected_kind(prototype), None)
 
 
+def domain_projections(graph: dict[str, Any]) -> dict[str, Any]:
+    """Project dynamic Q4 contract fields from one canonical graph, never labels alone."""
+    nodes = [node for node in graph.get("nodes", []) if isinstance(node, dict)] if isinstance(graph.get("nodes"), list) else []
+    edges = [edge for edge in graph.get("edges", []) if isinstance(edge, dict)] if isinstance(graph.get("edges"), list) else []
+    parts = [copy.deepcopy(node) for node in nodes if node.get("entity_type") == "part"]
+    pipes = []
+    for edge in edges:
+        if edge.get("kind") in ("flow", "transport"):
+            item = copy.deepcopy(edge)
+            item["display_label"] = edge_display_label(edge)
+            pipes.append(item)
+    steps = []
+    for node in sorted((node for node in nodes if node.get("entity_type") == "step"), key=lambda node: node.get("step_no", 0)):
+        item = copy.deepcopy(node)
+        item["display_label"] = node_display_label(node)
+        steps.append(item)
+    stages = []
+    for node in sorted((node for node in nodes if node.get("entity_type") == "stage"), key=lambda node: node.get("stage_no", 0)):
+        item = copy.deepcopy(node)
+        item["display_label"] = node_display_label(node)
+        item["depends_on"] = [edge.get("src") for edge in edges
+                              if edge.get("kind") == "sequence" and edge.get("dst") == node.get("id") and edge.get("src") != node.get("id")]
+        stages.append(item)
+    return {"parts": parts, "pipes": pipes, "steps": steps, "stages": stages, "technical_route": stages}
+
+
 def contract_value(key: str, prototype: Any, canonical: dict[str, Any], context: dict[str, Any]) -> tuple[Any, bool]:
     normalized = re.sub(r"[^a-z0-9]", "", key.lower())
     artifact = canonical.get("artifact", {})
     graph = context.get("graph") if isinstance(context.get("graph"), dict) else {}
     analysis = context.get("analysis") if isinstance(context.get("analysis"), dict) else {}
     base = context.get("base", "figure")
+    projections = domain_projections(graph)
     values: dict[str, Any] = {
         "caseid": canonical.get("case_id"), "casestatus": canonical.get("case_status"), "status": canonical.get("case_status"),
         "parse": canonical.get("parse"), "artifact": artifact,
@@ -148,6 +176,11 @@ def contract_value(key: str, prototype: Any, canonical: dict[str, Any], context:
         "issues": canonical.get("issues", []), "title": graph.get("title", {}).get("text") if isinstance(graph.get("title"), dict) else None,
         "graph": graph, "graphspec": graph, "layoutcheck": analysis, "domainchecks": analysis.get("domain_checks", []),
         "legendencoding": analysis.get("geometry", {}).get("legend"),
+        "parts": projections["parts"], "components": projections["parts"], "partstable": projections["parts"],
+        "pipes": projections["pipes"], "flows": projections["pipes"], "connections": projections["pipes"], "pipestable": projections["pipes"],
+        "steps": projections["steps"], "procedure": projections["steps"], "stepstable": projections["steps"],
+        "stages": projections["stages"], "technicalroute": projections["technical_route"], "route": projections["technical_route"],
+        "routetable": projections["technical_route"], "runstate": canonical,
     }
     if normalized not in values:
         return None, False
@@ -158,6 +191,14 @@ def contract_value(key: str, prototype: Any, canonical: dict[str, Any], context:
             value = "graph.json"
         elif normalized == "layoutcheck" and analysis:
             value = "layout_check.json"
+        elif normalized in ("parts", "components", "partstable") and context.get("domain_files_ready"):
+            value = "parts.json"
+        elif normalized in ("pipes", "flows", "connections", "pipestable") and context.get("domain_files_ready"):
+            value = "pipes.json"
+        elif normalized in ("steps", "procedure", "stepstable") and context.get("domain_files_ready"):
+            value = "steps.json"
+        elif normalized in ("stages", "technicalroute", "route", "routetable") and context.get("domain_files_ready"):
+            value = "technical_route.json"
         else:
             value = json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict)) else str(value)
     elif kind == "object" and isinstance(value, str) and normalized in ("editablesource", "sourcefile", "svg", "preview", "pdf", "png"):
@@ -223,44 +264,56 @@ def font_matches(requested: str | None = None) -> tuple[list[dict[str, str]], li
         return [], []
 
 
-def discover_font(requested: str | None = None) -> dict[str, Any]:
+def discover_font(requested: str | None = None, requires_cjk: bool = False) -> dict[str, Any]:
     if os.environ.get("DIAGRAM_DISABLE_FONTS") == "1":
         return {"check": "font availability", "requested": requested, "selected": "DejaVu Sans", "path": None,
-                "substitution": bool(requested), "cjk_font_detected": False, "result": "needs_review",
-                "detail": "font discovery disabled/unavailable; glyph coverage and metrics need review"}
+                "substitution": bool(requested), "cjk_font_detected": False, "selected_font_supports_cjk": False,
+                "result": "needs_review", "detail": "font discovery disabled/unavailable; glyph coverage and metrics need review"}
     all_fonts, cjk_fonts = font_matches(requested)
     if not shutil.which("fc-list"):
         return {"check": "font availability", "requested": requested, "selected": "DejaVu Sans", "path": None,
-                "substitution": bool(requested), "cjk_font_detected": False, "result": "needs_review",
-                "detail": "fc-list unavailable; no font claim was fabricated"}
+                "substitution": bool(requested), "cjk_font_detected": False, "selected_font_supports_cjk": False,
+                "result": "needs_review", "detail": "fc-list unavailable; no font claim was fabricated"}
     selected: dict[str, str] | None = None
     substituted = False
     if requested:
         needle = requested.casefold()
         selected = next((font for font in all_fonts if needle in [part.strip().casefold() for part in font["families"].split(",")]), None)
-    if selected is None:
+    cjk_paths = {font["path"] for font in cjk_fonts}
+    selected_supports_cjk = bool(selected and selected["path"] in cjk_paths)
+    if selected is None or (requires_cjk and not selected_supports_cjk):
         substituted = bool(requested)
+        selected = None
         preferred = ("Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Zen Hei", "Microsoft YaHei", "SimHei")
-        for family in preferred:
-            selected = next((font for font in cjk_fonts if family.casefold() in font["families"].casefold()), None)
+        for family_name in preferred:
+            selected = next((font for font in cjk_fonts if family_name.casefold() in font["families"].casefold()), None)
             if selected:
                 break
         if selected is None and cjk_fonts:
             selected = cjk_fonts[0]
+        if selected is None and not requires_cjk:
+            selected = next((font for font in all_fonts if "DejaVu Sans" in font["families"]), None)
         if selected is None:
             selected = next((font for font in all_fonts if "DejaVu Sans" in font["families"]), None)
     family = selected["families"].split(",")[0] if selected else "DejaVu Sans"
     path = selected["path"] if selected else None
+    selected_supports_cjk = bool(selected and selected["path"] in cjk_paths)
     if requested and selected:
         exact_requested = requested.casefold() in [part.strip().casefold() for part in selected["families"].split(",")]
-        substituted = not exact_requested
-    review = substituted or not path or (bool(requested) and not all_fonts)
+        substituted = substituted or not exact_requested
+    review = substituted or not path or (requires_cjk and not selected_supports_cjk) or (bool(requested) and not all_fonts)
+    if substituted:
+        detail = "requested font was absent or lacked required CJK coverage; a discovered fallback was used and must be reviewed"
+    elif path:
+        detail = "font family and metric file selected from fc-list runtime registry"
+    else:
+        detail = "no usable runtime font file was discovered"
+    if requires_cjk and not selected_supports_cjk:
+        detail += "; CJK labels are present but the selected font has no certified CJK coverage"
     return {"check": "font availability", "requested": requested, "selected": family, "path": path,
             "substitution": substituted, "cjk_font_detected": bool(cjk_fonts),
-            "result": "needs_review" if review else "pass",
-            "detail": ("requested font was not found; a discovered CJK fallback was used and must be reviewed" if substituted
-                       else "font family and metric file selected from fc-list runtime registry" if path
-                       else "no usable runtime font file was discovered")}
+            "selected_font_supports_cjk": selected_supports_cjk,
+            "result": "needs_review" if review else "pass", "detail": detail}
 
 
 def parse_dpi(task: str, spec: dict[str, Any], config: dict[str, Any], cli: int | None) -> tuple[int, list[dict[str, Any]]]:
@@ -430,7 +483,7 @@ def export_artifacts(svg_path: Path, out: Path, base: str, canvas: tuple[float, 
 GEOMETRY_CODES = {
     "canvas_size", "canvas_bounds", "region_size", "region_overlap", "parent_reference", "parent_containment", "parent_cycle",
     "node_shape", "node_size", "node_overlap", "dangling_edge", "self_edge", "unknown_relation", "edge_direction", "relation_direction",
-    "edge_route", "edge_waypoints", "interface_reference", "endpoint_boundary", "degenerate_edge", "waypoint_inside_node",
+    "edge_route", "edge_waypoints", "edge_orientation", "edge_not_orthogonal", "interface_reference", "endpoint_boundary", "endpoint_reentry", "degenerate_edge", "waypoint_inside_node",
     "cross_region_flag", "edge_crosses_node", "edge_crossing", "legend_collision", "text_overflow",
 }
 LEGEND_CODES = {"legend_type", "legend_items_type", "legend_item_type", "legend_missing", "legend_mapping", "legend_duplicate", "legend_unused", "legend_missing_category", "legend_inconsistent_encoding"}
@@ -481,25 +534,69 @@ def inspect_svg(svg_path: Path, spec: dict[str, Any], analysis: dict[str, Any]) 
             nid = str(node.get("id"))
             element = text_ids.get("text:" + nid)
             value = "" if element is None else "".join(element.itertext())
-            expected = str(node.get("label", "")).replace("\n", "")
+            expected = node_display_label(node).replace("\n", "")
             if element is None or value != expected:
                 text_ok = False
                 text_details.append({"node": nid, "expected": expected, "actual": value})
         path_ok = True
         path_details = []
         paths = {element.attrib.get("id"): element for element in root.iter("{http://www.w3.org/2000/svg}path")}
-        for eid, geometry in analysis.get("geometry", {}).get("edges", {}).items():
+        edge_geometries = analysis.get("geometry", {}).get("edges", {})
+        for eid, geometry in edge_geometries.items():
             element = paths.get(eid)
             actual = element.attrib.get("d") if element is not None else None
             if actual != geometry["d"]:
                 path_ok = False
                 path_details.append({"edge": eid, "expected": geometry["d"], "actual": actual})
+            if isinstance(edge_display_label(next((edge for edge in spec.get("edges", []) if isinstance(edge, dict) and edge.get("id") == eid), {})), str):
+                edge = next(edge for edge in spec.get("edges", []) if isinstance(edge, dict) and edge.get("id") == eid)
+                expected = str(edge_display_label(edge)).replace("\n", "")
+                label_element = text_ids.get("text:" + eid)
+                actual_label = "" if label_element is None else "".join(label_element.itertext())
+                if actual_label != expected:
+                    text_ok = False
+                    text_details.append({"edge": eid, "expected": expected, "actual": actual_label})
+        circles = {element.attrib.get("id"): element for element in root.iter("{http://www.w3.org/2000/svg}circle")}
+        flow_details = []
+        flow_count = 0
+        for edge in spec.get("edges", []):
+            if not isinstance(edge, dict) or edge.get("kind") not in ("flow", "transport"):
+                continue
+            flow_count += 1
+            eid = str(edge.get("id"))
+            path = paths.get(eid)
+            geometry = edge_geometries.get(eid)
+            expected_attributes = {"data-src": str(edge.get("src")), "data-dst": str(edge.get("dst")),
+                                   "data-direction": "directed", "data-medium": str(edge.get("medium", "")),
+                                   "data-src-interface": str(edge.get("src_interface", "")),
+                                   "data-dst-interface": str(edge.get("dst_interface", "")),
+                                   "marker-end": "url(#marker-arrow)"}
+            for attribute, expected in expected_attributes.items():
+                actual = path.attrib.get(attribute) if path is not None else None
+                if actual != expected:
+                    flow_details.append({"edge": eid, "attribute": attribute, "expected": expected, "actual": actual})
+            if path is not None and path.attrib.get("marker-start") is not None:
+                flow_details.append({"edge": eid, "attribute": "marker-start", "expected": None,
+                                     "actual": path.attrib.get("marker-start")})
+            if geometry:
+                for port_key, point_key in (("src_interface", "start"), ("dst_interface", "end")):
+                    port = circles.get(str(edge.get(port_key)))
+                    expected_point = geometry[point_key]
+                    try:
+                        actual_point = [float(port.attrib["cx"]), float(port.attrib["cy"])] if port is not None else None
+                    except (KeyError, TypeError, ValueError):
+                        actual_point = None
+                    if actual_point is None or any(abs(actual_point[index] - expected_point[index]) > 0.001 for index in (0, 1)):
+                        flow_details.append({"edge": eid, "interface": edge.get(port_key), "expected_anchor": expected_point,
+                                             "actual_anchor": actual_point})
         return [
             {"check": "editable SVG XML, unique IDs and five semantic layers", "result": "pass" if not duplicates and layers_ok else "fail",
              "duplicate_ids": duplicates, "layers": sorted(value for value in actual_layers if value)},
-            {"check": "SVG node labels remain unsplit editable text/tspans", "result": "pass" if text_ok else "fail",
+            {"check": "SVG node/edge labels remain unsplit editable text/tspans", "result": "pass" if text_ok else "fail",
              "editable_text_elements": len(text_ids), "issues": text_details},
             {"check": "SVG path d coordinates equal verified edge geometry", "result": "pass" if path_ok else "fail", "issues": path_details},
+            {"check": "Q4 SVG port anchors, medium mapping and directed arrow markers", "result": "pass" if not flow_details else "fail",
+             "flow_edges": flow_count, "issues": flow_details},
         ]
     except Exception as exc:
         return [{"check": "editable SVG XML parse", "result": "fail", "detail": f"{type(exc).__name__}: {exc}"}]
@@ -517,9 +614,11 @@ def write_domain_intermediates(out: Path, domain: str, spec: dict[str, Any], ana
         write_json(out / "edges.json", edges)
         write_json(out / "legend_encoding.json", analysis.get("geometry", {}).get("legend", {}).get("mappings", []) if analysis.get("geometry", {}).get("legend") else [])
     elif domain == "q4":
-        write_json(out / "parts.json", [node for node in nodes if node.get("entity_type") == "part"])
-        write_json(out / "pipes.json", [edge for edge in edges if edge.get("kind") in ("flow", "transport")])
-        write_json(out / "steps.json", sorted((node for node in nodes if node.get("entity_type") == "step"), key=lambda node: node.get("step_no", 0)))
+        projections = domain_projections(spec)
+        write_json(out / "parts.json", projections["parts"])
+        write_json(out / "pipes.json", projections["pipes"])
+        write_json(out / "steps.json", projections["steps"])
+        write_json(out / "technical_route.json", projections["technical_route"])
     elif domain == "q5":
         write_json(out / "panels.json", sorted((region for region in regions if region.get("panel_role")), key=lambda region: region.get("reading_order", 99)))
         write_json(out / "encodings.json", analysis.get("geometry", {}).get("legend", {}).get("mappings", []) if analysis.get("geometry", {}).get("legend") else [])
@@ -588,11 +687,12 @@ def run(args: argparse.Namespace) -> int:
                                   "reason": f"schema={graph.get('schema_version')}; domain={graph.get('domain')}"}]
         save_results(out, case, result, context)
         requested_font = args.font if args.font is not None else graph.get("font_family")
-        font = discover_font(requested_font)
         all_spec_text = json.dumps(graph, ensure_ascii=False)
-        if re.search(r"[\u3400-\u9fff]", all_spec_text) and not font.get("cjk_font_detected"):
+        requires_cjk = bool(re.search(r"[\u3400-\u9fff]", all_spec_text))
+        font = discover_font(requested_font, requires_cjk=requires_cjk)
+        if requires_cjk and not font.get("cjk_font_detected"):
             font["result"] = "needs_review"
-            font["detail"] += "; CJK labels are present but no CJK font was detected"
+            font["detail"] += "; no runtime CJK font was detected"
         analysis = analyze_spec(graph, config, case_path.parent, spec_path, font)
         context["analysis"] = analysis
         dpi, dpi_issues = parse_dpi(task, graph, config, args.dpi)
@@ -601,6 +701,7 @@ def run(args: argparse.Namespace) -> int:
             analysis["issues"].append(make_issue("font_review", font.get("detail", "font needs review"), "font", "needs_review"))
         write_json(out / "layout_check.json", analysis)
         write_domain_intermediates(out, str(config["domain"]), graph, analysis)
+        context["domain_files_ready"] = True
         result["sources"] = analysis.get("sources", [])
         result["evidence"] = analysis.get("evidence", [])
         result["verification"] = [font, *verification_for_analysis(analysis)]
@@ -650,14 +751,14 @@ def run(args: argparse.Namespace) -> int:
         preview_name = str(result["artifact"].get("preview") or "")
         has_real_preview = bool(preview_name.endswith(".png") and (out / preview_name).is_file())
         complete = not missing and not blocking and not blocking_checks and has_real_preview and result["parse"]["status"] == "ok"
-        result["case_status"] = "complete" if complete else "incomplete"
+        result["case_status"] = "complete" if complete else "blocked" if missing else "incomplete"
         result["parse"]["notes"].append(f"case_status={result['case_status']}; blocking_issues={len(blocking)}; blocking_checks={len(blocking_checks)}; unresolved_contract_fields={len(missing)}")
         save_results(out, case, result, context)
         print(json.dumps({"status": result["case_status"], "case_id": case_id, "nodes": analysis.get("node_count", 0),
                           "edges": analysis.get("edge_count", 0), "exports": result["artifact"]["exports"],
                           "issues": len(blocking), "missing_contract_fields": len(missing),
                           "result": str(out / "result.json")}, ensure_ascii=False))
-        return 0 if complete else 3
+        return 0 if complete else 2 if missing else 3
     except Exception as exc:
         result["parse"] = dict(result.get("parse", {"status": "partial", "notes": []}))
         result["parse"]["status"] = "partial" if graph else "failed"

@@ -25,6 +25,22 @@ def normalize_text(text: Any) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
+def contains_locator(text: Any, locator: Any) -> bool:
+    """Match a complete label so Figure 1 cannot satisfy Figure 10."""
+    haystack = normalize_text(text).casefold()
+    needle = normalize_text(locator).casefold()
+    if not needle:
+        return False
+    pattern = r"(?<![\w])" + r"\s+".join(re.escape(part) for part in needle.split()) + r"(?![\w])"
+    return re.search(pattern, haystack, re.I) is not None
+
+
+def figure_labels(text: Any, kind: str = "figure") -> set[str]:
+    label = r"fig(?:ure)?" if kind == "figure" else r"table"
+    return {match.group(0).casefold() for match in re.finditer(
+        rf"(?i)\b(?:{label})\s*\.?\s*[A-Za-z]?\d+[A-Za-z]?", normalize_text(text))}
+
+
 def _pptx_text(path: Path) -> tuple[str, dict[int, str]]:
     pages: dict[int, str] = {}
     with zipfile.ZipFile(path) as archive:
@@ -167,6 +183,18 @@ def validate_evidence(spec: dict[str, Any], spec_path: Path, case_path: Path) ->
             if normalize_text(quote) not in normalize_text(search_space):
                 # A page-scoped miss is not silently accepted against another page.
                 errors.append(f"slide {slide_number}: quote not found verbatim in {path.name}" + (f" page {page}" if page not in (None, "") else ""))
+            for locator_kind in ("section", "figure", "table"):
+                locator_value = item.get(locator_kind)
+                if locator_value in (None, ""):
+                    continue
+                in_quote = contains_locator(quote, locator_value)
+                in_page = contains_locator(search_space, locator_value)
+                if not in_quote and not in_page:
+                    errors.append(f"slide {slide_number}: {locator_kind} locator {locator_value!r} not found on the cited source page/quote")
+                if locator_kind in ("figure", "table"):
+                    labels = figure_labels(quote, locator_kind)
+                    if labels and not in_quote:
+                        errors.append(f"slide {slide_number}: {locator_kind} locator {locator_value!r} conflicts with label in its quote")
             quotes_for_page.append(quote)
             if page in (None, "") and not any(item.get(key) not in (None, "") for key in ("row", "field")):
                 errors.append(f"slide {slide_number}: evidence needs page, row, or field localization in addition to quote")
@@ -261,4 +289,14 @@ def evidence_coverage_by_role(slides: list[dict[str, Any]], domain: str) -> list
             ev = evidence_for_slide(slide)
             if not any(any(item.get(key) not in (None, "") for key in ("section", "figure", "table")) for item in ev):
                 errors.append(f"Q6 slide {number}: evidence needs a section, figure, or table locator")
+    if domain in ("q6", "q9"):
+        for number, slide in enumerate(slides, 1):
+            slots = slide.get("slots", {}) if isinstance(slide.get("slots", {}), dict) else {}
+            images = slots.get("images", []) if isinstance(slots.get("images", []), list) else []
+            for image_number, image in enumerate(images, 1):
+                image_evidence = _flatten_evidence(image.get("evidence")) if isinstance(image, dict) else []
+                if not image_evidence:
+                    errors.append(f"{domain.upper()} slide {number} image {image_number}: image-specific source evidence is required")
+                elif not any(any(item.get(key) not in (None, "") for key in ("figure", "table")) for item in image_evidence):
+                    errors.append(f"{domain.upper()} slide {number} image {image_number}: evidence needs the real source figure or table locator")
     return errors

@@ -26,15 +26,21 @@ from chart import (
     SourceTable,
     ancillary_role,
     build_graph,
+    infer_error_column,
     infer_specification,
     parse_number,
     read_delimited,
     render_svg,
     sha256_file,
 )
+from verify import verify_svg
 
 
 FIXED_LIST_FIELDS = ("evidence", "verification", "change_log", "missing_information", "uncertainty", "sources")
+GENERATED_FILES = (
+    "figure.svg", "figure.pdf", "figure.png", "graph.json", "data_map.json",
+    "annotation_check.json", "layout_check.json", "source.json", "svg_verification.json",
+)
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -84,7 +90,13 @@ def contract_description(case: dict[str, Any]) -> tuple[dict[str, Any], str | No
     return {key: value for key, value in contract.items() if key not in metadata}, None
 
 
-def source_table_from_records(path: Path, records: list[dict[str, Any]], name: str) -> SourceTable:
+def source_table_from_records(
+    path: Path,
+    records: list[dict[str, Any]],
+    name: str,
+    row_numbers: list[int] | None = None,
+    row_convention: str = "source_row is the 1-based record index in the selected JSON array; source_line is null because JSON records have no CSV header line",
+) -> SourceTable:
     if not records or not all(isinstance(row, dict) for row in records):
         raise ChartError("JSON table must be a non-empty array of flat objects")
     fields: list[str] = []
@@ -97,7 +109,12 @@ def source_table_from_records(path: Path, records: list[dict[str, Any]], name: s
     if not fields:
         raise ChartError("JSON table has no columns")
     rows = [{field: "" if row.get(field) is None else str(row.get(field, "")) for field in fields} for row in records]
-    return SourceTable(name=name, path=str(path), sha256=sha256_file(path), fieldnames=fields, rows=rows)
+    if row_numbers is not None and len(row_numbers) != len(rows):
+        raise ChartError("physical row locator count does not match source records")
+    return SourceTable(
+        name=name, path=str(path), sha256=sha256_file(path), fieldnames=fields, rows=rows,
+        row_numbers=row_numbers, line_numbers=[None] * len(rows), row_convention=row_convention,
+    )
 
 
 def read_json_table(path: Path) -> SourceTable:
@@ -139,10 +156,15 @@ def read_excel_table(path: Path, task: str) -> SourceTable:
         if any(not field for field in fields) or len(set(fields)) != len(fields):
             raise ChartError("Excel header must contain non-empty, unique column names")
         records = []
-        for row in values[1:]:
+        physical_rows = []
+        for worksheet_row, row in enumerate(values[1:], start=2):
             if any(value is not None and str(value).strip() for value in row):
                 records.append({field: row[index] if index < len(row) else None for index, field in enumerate(fields)})
-        return source_table_from_records(path, records, f"{path.stem}:{sheet.title}")
+                physical_rows.append(worksheet_row)
+        return source_table_from_records(
+            path, records, f"{path.stem}:{sheet.title}", row_numbers=physical_rows,
+            row_convention="source_row is the physical 1-based XLSX worksheet row; source_line is null because the source is not delimited text",
+        )
     finally:
         workbook.close()
 
@@ -254,16 +276,16 @@ def discover_font(requested: str | None = None) -> tuple[str, dict[str, Any]]:
         all_fonts = subprocess.run(["fc-list", "family"], capture_output=True, text=True, timeout=20).stdout.lower()
         if requested.lower() in all_fonts:
             selected = requested
-    substituted = selected is not None and requested is not None and selected != requested
     if selected is None:
         selected = "DejaVu Sans"
+    substituted = bool(requested and selected != requested)
     record = {
         "check": "font availability",
         "requested": requested,
         "selected": selected,
         "substitution": substituted,
         "cjk_font_detected": bool(available.strip()),
-        "result": "pass" if selected and (not requested or not substituted) else "needs_review",
+        "result": "needs_review" if substituted or error else "pass",
         "detail": error or ("requested font was substituted; verify glyph coverage and dimensions" if substituted else "font selected from the runtime font registry"),
     }
     return selected, record
@@ -393,7 +415,7 @@ def export_artifacts(svg_path: Path, out: Path, output_size: tuple[int, int] | N
     return exports, checks
 
 
-def annotation_checks(graph: dict[str, Any], table: SourceTable, layout: dict[str, Any]) -> list[dict[str, Any]]:
+def annotation_checks(graph: dict[str, Any], table: SourceTable, layout: dict[str, Any], task: str = "") -> list[dict[str, Any]]:
     def has_unit(text: str) -> bool:
         return bool(re.search(r"\([^)]{1,30}\)|\[[^]]{1,30}\]|%|／|/", text))
     x_ok = has_unit(graph["x_label"]) or not layout["numeric_x"]
@@ -409,10 +431,16 @@ def annotation_checks(graph: dict[str, Any], table: SourceTable, layout: dict[st
         checks.append({"check": "error-bar meaning and units", "result": "pass" if known and units_ok else "needs_review", "column": graph["error_column"], "meaning": graph["error_meaning"], "unit_status": graph.get("error_unit_status"), "detail": "error meaning and units must be explicit and compatible with the y column"})
     else:
         checks.append({"check": "error-bar meaning", "result": "not_applicable", "detail": "no error column selected; no error bars are drawn"})
+    requested = {
+        "significance": bool(re.search(r"significan|p[- ]?value|显著", task, re.I)),
+        "n": bool(re.search(r"sample[\s_-]*size|样本量|\bn\s*(?:=|annotation|label)", task, re.I)),
+    }
     for role, label in (("significance", "significance annotations"), ("n", "sample-size annotations")):
         columns = [column for column in table.fieldnames if ancillary_role(column) == role]
         if columns:
             checks.append({"check": label, "result": "needs_review", "columns": columns, "detail": "source values are retained in data_map.json but their requested visual placement requires source-specific review"})
+        elif requested[role]:
+            checks.append({"check": label, "result": "needs_review", "columns": [], "detail": "the task requests this annotation but no supporting source column was identified; none was invented"})
         else:
             checks.append({"check": label, "result": "not_applicable"})
     return checks
@@ -513,10 +541,13 @@ def contract_value(key: str, prototype: Any, result: dict[str, Any], graph: dict
 def apply_contract(case: dict[str, Any], result: dict[str, Any], graph: dict[str, Any], status: str, overrides: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, str]]]:
     fields, contract_error = contract_description(case)
     missing = []
+    # Contract serialization must never change the source used to fill later keys.
+    # In particular, a string-typed ``artifact`` must not break editable_source.
+    contract_input = copy.deepcopy(result)
     if contract_error:
         missing.append({"field": "output_contract", "reason": contract_error})
     for key, prototype in fields.items():
-        value, known = contract_value(key, prototype, result, graph, status)
+        value, known = contract_value(key, prototype, contract_input, graph, status)
         if key in overrides:
             value, known = overrides[key], True
         type_ok = accepts_type(value, prototype)
@@ -551,6 +582,12 @@ def run(args: argparse.Namespace) -> int:
     case_path = Path(args.case).resolve()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    # One output directory is one case. Remove only known generated files so a
+    # blocked rerun cannot accidentally reuse a previous case's figure/export.
+    for name in GENERATED_FILES:
+        target = out / name
+        if target.is_file() or target.is_symlink():
+            target.unlink()
     try:
         case = json.loads(case_path.read_text(encoding="utf-8-sig"))
         if not isinstance(case, dict):
@@ -587,6 +624,8 @@ def run(args: argparse.Namespace) -> int:
                 "chart_type": args.chart_type or "bar", "x_column": args.x, "y_columns": args.y,
                 "series_column": args.series, "error_column": args.error_column,
             }
+            if spec["error_column"] is None:
+                spec["error_column"] = infer_error_column(table, task)
         else:
             spec = infer_specification(table, task)
         graph = build_graph(
@@ -610,14 +649,19 @@ def run(args: argparse.Namespace) -> int:
         svg_path = out / "figure.svg"
         svg_path.write_text(svg, encoding="utf-8", newline="\n")
         write_json(out / "layout_check.json", layout)
-        annotations = annotation_checks(graph, table, layout)
+        svg_checks = verify_svg(graph, table, svg_path, layout)
+        write_json(out / "svg_verification.json", {
+            "status": "fail" if any(item["result"] == "fail" for item in svg_checks) else "pass",
+            "checks": svg_checks,
+        })
+        annotations = annotation_checks(graph, table, layout, task)
         result["annotation_check"] = annotations
         write_json(out / "annotation_check.json", annotations)
         exports, export_checks = export_artifacts(svg_path, out, canvas, dpi)
         preview = "figure.png" if "figure.png" in exports else "figure.pdf" if "figure.pdf" in exports else None
         result["artifact"] = {"editable_source": "figure.svg", "exports": exports, "preview": preview}
         result["evidence"] = evidence_records(graph)
-        result["verification"] = [font_check, *layout["checks"], *export_checks,
+        result["verification"] = [font_check, *layout["checks"], *svg_checks, *export_checks,
             {"check": "data-map cardinality", "result": "pass" if len(graph["data_map"]) == sum(len(series["points"]) for series in graph["series"]) else "fail", "mapped_marks": len(graph["data_map"])},
             {"check": "source-file hash recorded", "result": "pass" if len(table.sha256) == 64 else "fail", "sha256": table.sha256},
         ]
@@ -626,9 +670,13 @@ def run(args: argparse.Namespace) -> int:
             result["uncertainty"].append({"issue": "nonnumeric or incomplete rows were not imputed", "rows": graph["omitted_rows"]})
         if not args.title:
             result["uncertainty"].append({"issue": "title is descriptive rather than source-supplied", "action": "replace only if the source or task provides a more specific title"})
-        overrides = json.loads(Path(args.contract_values).read_text(encoding="utf-8")) if args.contract_values else {}
-        if not isinstance(overrides, dict):
-            raise ChartError("--contract-values must contain a JSON object keyed by output_contract field")
+        try:
+            overrides = json.loads(Path(args.contract_values).read_text(encoding="utf-8")) if args.contract_values else {}
+            if not isinstance(overrides, dict):
+                raise ChartError("--contract-values must contain a JSON object keyed by output_contract field")
+        except Exception:
+            result["parse"]["status"] = "partial"
+            raise
         _, provisional_missing = finalize_contract(case, result, graph, "incomplete", overrides)
         blocking = [item for item in result["verification"] if item["result"] == "fail"]
         reviews = [item for item in result["verification"] if item["result"] == "needs_review"]
@@ -642,7 +690,10 @@ def run(args: argparse.Namespace) -> int:
         return 0 if status == "complete" else 3
     except Exception as exc:
         result["parse"] = dict(result.get("parse", {"status": "partial", "notes": []}))
-        result["parse"]["status"] = "partial" if result.get("sources") else "failed"
+        # A semantic/rendering failure after a successful parse is not a parse
+        # failure. Override-file syntax errors set partial explicitly below.
+        if result["parse"].get("status") != "ok":
+            result["parse"]["status"] = "partial" if result.get("sources") else "failed"
         result["parse"].setdefault("notes", []).append(f"{type(exc).__name__}: {exc}")
         svg_exists = (out / "figure.svg").is_file()
         has_partial = bool(svg_exists or result.get("evidence") or result.get("artifact", {}).get("exports"))

@@ -5,5 +5,7 @@
   "source_revision": "ARMI:2611.000060v2",
   "artifact_base": "figure",
   "default_dpi": 200,
-  "entity_types": ["gene", "protein", "complex", "cell", "cell_type", "compartment", "receptor", "ligand", "small_molecule", "rna", "other"]
+  "entity_types": ["gene", "protein", "complex", "cell", "cell_type", "receptor", "ligand", "small_molecule", "rna", "other"],
+  "region_types": ["extracellular", "membrane", "cytoplasm", "nucleus", "organelle", "compartment", "other"],
+  "relation_kinds": ["activation", "inhibition", "bind", "modify", "transport"]
 }
